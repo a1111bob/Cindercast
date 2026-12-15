@@ -14,8 +14,10 @@ class DebugApp : Application() {
         super.onCreate()
         PortalTransport.interceptors = listOf(PortalTrafficLog())
         io.github.ravindren_sm.openstream.data.SearchHooks.onEvent = { android.util.Log.i("OpenStream.search", it) }   // counts only
-        PlayerHooks.networkInterceptors = listOf(StreamTrafficLog())
-        PlayerHooks.newAnalyticsListeners = { listOf(PlayerDiagnostics()) }   // fresh metrics per player
+        val stats = PlayerStatsFile(java.io.File(filesDir, PlayerStatsFile.FILE_NAME))   // logcat and a file that survives
+        PlayerHooks.networkInterceptors = listOf(StreamTrafficLog(stats::write))
+        PlayerHooks.newAnalyticsListeners = { listOf(PlayerDiagnostics(stats::write)) }   // fresh metrics per player
+        PlayerHooks.onChannel = { stats.write("channel: $it") }
         HealthSampler(this).start()
     }
 }

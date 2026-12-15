@@ -263,6 +263,9 @@ class H(BaseHTTPRequestHandler):
                       for k in range(4)]
         elif (t, a) == ("itv", "get_all_channels"):
             js = {"data": channels_page("*", 1)["data"] + [c for p in range(2, 10) for c in channels_page("*", p)["data"]]}
+            # Other quality versions of channels 1 to 3, for the player's quality list.
+            js["data"] += [dict(c, id=f"{c['id']}-{q}", number=str(900 + 10 * i + k), name=f"{c['name']} {q}")
+                           for i, c in enumerate(js["data"][:3]) for k, q in enumerate(("FHD", "4K"))]
         elif (t, a) == ("itv", "create_link"):
             host = self.headers.get("Host", f"localhost:{ARGS.port}")
             js = {"cmd": f"ffmpeg http://{host}/stream/test.mp4?token=faketoken", "error": ""}

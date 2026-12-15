@@ -552,6 +552,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             val from = stack.current.params["from"]
             LivePlayerScreen(
                 channels = (if (fromFavorites) favPlayer else null) ?: liveState.channels, startIndex = index, playback = livePlayback, memory = memory, guide = guideLoader,
+                findVersions = searchCatalog::versionsOf,
                 onChannelChanged = { i ->
                     // Back should land on the channel being watched, with its row on screen.
                     if (fromFavorites) {

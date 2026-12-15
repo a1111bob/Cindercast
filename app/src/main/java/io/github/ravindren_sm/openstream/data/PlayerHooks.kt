@@ -20,4 +20,8 @@ object PlayerHooks {
     /** Called once per player to get fresh listeners, so per-session metrics start at zero. */
     @Volatile
     var newAnalyticsListeners: () -> List<AnalyticsListener> = { emptyList() }
+
+    /** Told which live channel is being started (number and name, never an address), so saved stats can name it. */
+    @Volatile
+    var onChannel: (String) -> Unit = {}
 }
