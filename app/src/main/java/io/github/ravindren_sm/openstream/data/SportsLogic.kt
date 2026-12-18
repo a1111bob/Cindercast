@@ -47,6 +47,9 @@ object SportsLogic {
         return list.any { k -> if (' ' in k) upper.contains(" $k ") else k in w }
     }
 
+    /** The team nicknames [text] mentions, upper case. */
+    fun teamsIn(text: String): Set<String> { val w = words(text); return TEAMS.filter { it in w }.toSet() }
+
     /** True for a channel group or on-demand category about sport. */
     fun isSports(title: String): Boolean = hasAny(title, SPORT_WORDS)
 
