@@ -103,10 +103,11 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
     var selectedSection by remember { mutableIntStateOf(0) }
     var confirming: Row_? by remember { mutableStateOf(null) }
     var ratingPicker by remember { mutableStateOf(false) }
+    var diagnosticsOpen by remember { mutableStateOf(false) }
     var confirmingId: String? by remember { mutableStateOf(null) }
     var inDetailPane by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = inDetailPane && !ratingPicker && confirming == null) {
+    BackHandler(enabled = inDetailPane && !ratingPicker && !diagnosticsOpen && confirming == null) {
         memory.tryFocus(settingRailFocusId(selectedSection))
     }
     val indexValue = when {
@@ -209,6 +210,7 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
                     run = model.onInstallUpdate,
                 ))
             }
+            add(Row_("Diagnostics", "Local playback, navigation & crash log (never sent)", "View", run = { diagnosticsOpen = true }))
         },
     )
     val active = sections.getOrElse(selectedSection) { sections.first() }
@@ -275,6 +277,13 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
                     Text("This product uses the TMDB API but is not endorsed or certified by TMDB.", style = Tokens.Body, color = Tokens.TextSecondary)
                 }
             }
+        }
+        if (diagnosticsOpen) {
+            io.github.ravindren_sm.openstream.ui.components.DiagnosticsDialog(
+                memory = memory,
+                returnFocusId = confirmingId,
+                onClose = { diagnosticsOpen = false },
+            )
         }
         if (ratingPicker) {
             ChoicePicker(

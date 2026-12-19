@@ -388,6 +388,10 @@ fun LivePlayerScreen(
             }
             override fun onTracksChanged(t: Tracks) { tracks = t }
             override fun onPlayerError(error: PlaybackException) {
+                io.github.ravindren_sm.openstream.data.AppDiagnostics.log(
+                    io.github.ravindren_sm.openstream.data.DiagCategory.PLAYBACK,
+                    "live error code=${error.errorCodeName}",
+                )
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                     // A live window moved past the playhead (for example after a long pause): rejoin live.
                     player.seekToDefaultPosition(); player.prepare(); return

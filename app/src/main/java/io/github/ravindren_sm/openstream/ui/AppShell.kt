@@ -240,6 +240,12 @@ fun AppShell(
     val loaded = remember { store.load() }
     val notice = if (loaded is SettingsStore.Loaded.Unreadable) "The saved settings could not be opened on this device. Please enter them again." else null
     var stack by remember { mutableStateOf(NavStack.start(initialRouteOverride ?: if (loaded is SettingsStore.Loaded.Found) Route.HOME else Route.SETUP)) }
+    LaunchedEffect(stack.current.route) {
+        io.github.ravindren_sm.openstream.data.AppDiagnostics.log(
+            io.github.ravindren_sm.openstream.data.DiagCategory.NAV,
+            "route=${stack.current.route.name}",
+        )
+    }
     val memory = remember { FocusMemory() }
     // Live TV browsing state lives here so it survives opening a channel and coming back. A new
     // portal (saved from setup) gets a fresh one, so nothing from the old portal is shown.

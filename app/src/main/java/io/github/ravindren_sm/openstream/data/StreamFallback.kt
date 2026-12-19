@@ -63,6 +63,7 @@ class StreamFallbackController(
         }
         val next = nextHealthyCandidate()
         activeId = next?.id
+        AppDiagnostics.log(DiagCategory.FALLBACK, "feed failed id=$failedId -> next=${next?.id ?: "none"}")
         return next
     }
 

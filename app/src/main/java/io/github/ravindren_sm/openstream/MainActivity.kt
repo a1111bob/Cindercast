@@ -14,6 +14,8 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import io.github.ravindren_sm.openstream.data.AndroidKeystoreKey
+import io.github.ravindren_sm.openstream.data.AppDiagnostics
+import io.github.ravindren_sm.openstream.data.DiagCategory
 import io.github.ravindren_sm.openstream.data.PortalSession
 import io.github.ravindren_sm.openstream.data.SettingsStore
 import io.github.ravindren_sm.openstream.ui.AppShell
@@ -39,6 +41,7 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        AppDiagnostics.log(DiagCategory.SYSTEM, "trimMemory level=$level postersKb=${PosterLoader.cacheBytes() / 1024}")
         when {
             level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> PosterLoader.clearCache()
@@ -48,6 +51,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppDiagnostics.installCrashHandler(filesDir)
+        AppDiagnostics.log(DiagCategory.SYSTEM, "app started")
         io.github.ravindren_sm.openstream.data.CaptureGuard.apply(this)   // before the first frame is drawn
         val store = try {
             SettingsStore(File(filesDir, SETTINGS_FILE), AndroidKeystoreKey.box())

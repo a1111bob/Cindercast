@@ -264,6 +264,10 @@ fun VodPlayerScreen(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { paused = !playWhenReady }
             override fun onTracksChanged(t: Tracks) { tracks = t }
             override fun onPlayerError(error: PlaybackException) {
+                io.github.ravindren_sm.openstream.data.AppDiagnostics.log(
+                    io.github.ravindren_sm.openstream.data.DiagCategory.PLAYBACK,
+                    "vod error code=${error.errorCodeName}",
+                )
                 if (recovery.shouldRecover(error.errorCode)) {
                     // A momentary failure: pick up again from where it stopped, without the viewer doing anything.
                     playbackState = VodPlaybackState.Recovering
