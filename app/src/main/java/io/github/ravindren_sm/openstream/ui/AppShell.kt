@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -258,6 +260,11 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     val connected = session.status.let { it is SessionStatus.Ready || it is SessionStatus.Degraded }
     // A portal already saved: hand it to the session (it connects while the app is in the foreground).
     LaunchedEffect(Unit) { (loaded as? SettingsStore.Loaded.Found)?.let { session.configure(it.settings) } }
+
+    val appVersion = remember { runCatching { appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName }.getOrNull().orEmpty().ifEmpty { "0.1.3" } }
+    val updateChecker = remember { io.github.ravindren_sm.openstream.data.UpdateChecker(appContext.getSharedPreferences("updates", android.content.Context.MODE_PRIVATE), appVersion) }
+    var updateStatus by remember { mutableStateOf<io.github.ravindren_sm.openstream.data.UpdateStatus>(io.github.ravindren_sm.openstream.data.UpdateStatus.Idle) }
+    LaunchedEffect(Unit) { updateStatus = withContext(Dispatchers.IO) { updateChecker.check(force = false) } }
 
     // Search: the box text and the last outcome live here so they survive opening a result and coming back.
     val searchCatalog = remember(portalEpoch) { SearchCatalog(session) }
@@ -819,7 +826,12 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                         defaultFilters = searchState.defaultFilters?.summary(),
                         autoPlayNext = autoPlayNext,
                         posterCacheMb = PosterLoader.cacheBytes() / (1024 * 1024),
-                        version = runCatching { appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName }.getOrNull().orEmpty(),
+                        version = appVersion,
+                        updateStatus = updateStatus,
+                        onCheckUpdates = {
+                            updateStatus = io.github.ravindren_sm.openstream.data.UpdateStatus.Checking
+                            shellScope.launch { updateStatus = withContext(Dispatchers.IO) { updateChecker.check(force = true) } }
+                        },
                         onChangePortal = { stack = NavStack.start(Route.SETUP) },
                         onBuildIndex = { indexer.enable(); indexTick++ },
                         onPauseIndex = { indexer.pause(); tileScopeForSearch.launch(Dispatchers.IO) { delay(300); indexer.refreshStatus() } },
@@ -974,7 +986,23 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             }
             }
             // Connection state sits in its own strip below the screen content so it never overlaps the bottom row (e.g. Live TV groups).
-            if (stack.current.route !in setOf(Route.SETUP, Route.LIVE_PLAYER, Route.VOD_PLAYER)) SessionStatusLine(session.status)
+            if (stack.current.route !in setOf(Route.SETUP, Route.LIVE_PLAYER, Route.VOD_PLAYER)) {
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    SessionStatusLine(session.status)
+                    (updateStatus as? io.github.ravindren_sm.openstream.data.UpdateStatus.Available)?.let { avail ->
+                        androidx.tv.material3.Text(
+                            "Update available: ${avail.version} on GitHub Releases",
+                            style = io.github.ravindren_sm.openstream.ui.theme.Tokens.Body,
+                            color = io.github.ravindren_sm.openstream.ui.theme.Tokens.AccentPrimary,
+                            modifier = Modifier.padding(end = io.github.ravindren_sm.openstream.ui.theme.Spacing.SafeHorizontal),
+                        )
+                    }
+                }
+            }
         }
     }
     if (pickerOpen) {

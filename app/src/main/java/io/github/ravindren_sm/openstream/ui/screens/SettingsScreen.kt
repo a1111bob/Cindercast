@@ -77,6 +77,8 @@ class SettingsModel(
     val imdbMessage: String?,
     val onDownloadImdb: () -> Unit,
     val onClearImdb: () -> Unit,
+    val updateStatus: io.github.ravindren_sm.openstream.data.UpdateStatus = io.github.ravindren_sm.openstream.data.UpdateStatus.Idle,
+    val onCheckUpdates: () -> Unit = {},
 )
 
 private class Row_(val title: String, val value: String, val action: String, val confirm: String? = null, val enabled: Boolean = true, val run: () -> Unit)
@@ -140,6 +142,18 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
             Row_("Credit", io.github.ravindren_sm.openstream.data.imdb.ImdbRatings.CREDIT, "", run = {}),
             Row_("Ratings on this device", "%,d of %,d titles with an IMDb id".format(model.imdbScored, model.imdbWithId), "Remove", "Remove the IMDb ratings from this device?", enabled = model.imdbScored > 0, run = model.onClearImdb),
             Row_("Poster cache", "${model.posterCacheMb} MB in use", "Clear", enabled = model.posterCacheMb > 0, run = model.onClearPosterCache),
+        ),
+        "About" to listOf(
+            Row_("Current version", model.version.ifEmpty { "0.1.3" }, "", run = {}),
+            Row_("GitHub", "github.com/ravindren-sm/Cindercast", "", run = {}),
+            Row_("Updates", when (val u = model.updateStatus) {
+                io.github.ravindren_sm.openstream.data.UpdateStatus.Idle -> "Check GitHub Releases for a newer version"
+                io.github.ravindren_sm.openstream.data.UpdateStatus.Checking -> "Checking GitHub…"
+                is io.github.ravindren_sm.openstream.data.UpdateStatus.UpToDate -> "Up to date (${u.version})"
+                is io.github.ravindren_sm.openstream.data.UpdateStatus.Available -> "Update available: ${u.version} (on GitHub Releases)"
+                is io.github.ravindren_sm.openstream.data.UpdateStatus.Failed -> u.message
+            }, if (model.updateStatus is io.github.ravindren_sm.openstream.data.UpdateStatus.Checking) "" else "Check now",
+                enabled = model.updateStatus !is io.github.ravindren_sm.openstream.data.UpdateStatus.Checking, run = model.onCheckUpdates),
         ),
     )
     val active = sections.getOrElse(selectedSection) { sections.first() }
