@@ -48,6 +48,14 @@ import kotlinx.coroutines.withContext
 /** How long the focus must rest on a channel before its preview starts, so scrolling through a list asks the portal for nothing. */
 const val PREVIEW_SETTLE_MILLIS = 900L
 
+private sealed interface PreviewState {
+    data object Empty : PreviewState
+    data class Settling(val channel: LiveChannel) : PreviewState
+    data class Resolving(val channel: LiveChannel) : PreviewState
+    data class Playing(val channel: LiveChannel) : PreviewState
+    data object Unavailable : PreviewState
+}
+
 /**
  * A small muted live picture of [channel], for beside a channel list: what the channel is showing, without opening it. It
  * starts after focus has rested on the channel for [PREVIEW_SETTLE_MILLIS], plays with no sound and a small buffer, and stops
@@ -61,32 +69,50 @@ const val PREVIEW_SETTLE_MILLIS = 900L
 fun ChannelPreview(channel: LiveChannel?, playback: LivePlayback, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val player = remember { createStreamPlayer(context, preview = true).also { it.volume = 0f } }
-    // What the box says while there is no picture: waiting for focus to settle, starting, or no stream.
-    var status by remember { mutableStateOf("") }
-    var playing by remember { mutableStateOf(false) }
+    var previewState by remember { mutableStateOf<PreviewState>(PreviewState.Empty) }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) { playing = true; status = "" } }
-            override fun onPlayerError(error: PlaybackException) { playing = false; player.stop(); status = "No preview for this channel" }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    val target = (previewState as? PreviewState.Resolving)?.channel
+                    if (target != null) previewState = PreviewState.Playing(target)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                player.stop()
+                previewState = PreviewState.Unavailable
+            }
         }
         player.addListener(listener)
         onDispose { player.removeListener(listener); player.release() }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, player) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) { player.stop(); playing = false } }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                player.stop()
+                if (previewState is PreviewState.Playing) {
+                    previewState = PreviewState.Empty
+                }
+            }
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(channel?.id) {
-        player.stop(); player.clearMediaItems(); playing = false
-        if (channel == null) { status = "Move to a channel to see what it shows"; return@LaunchedEffect }
-        status = "Preview…"
+        player.stop(); player.clearMediaItems()
+        if (channel == null) {
+            previewState = PreviewState.Empty
+            return@LaunchedEffect
+        }
+        previewState = PreviewState.Settling(channel)
         delay(PREVIEW_SETTLE_MILLIS)
+        previewState = PreviewState.Resolving(channel)
         when (val link = withContext(Dispatchers.IO) { playback.resolve(channel) }) {
-            is StreamLink.Failed -> status = "No preview for this channel"
+            is StreamLink.Failed -> previewState = PreviewState.Unavailable
             is StreamLink.Ok -> {
                 player.setMediaItem(MediaItem.fromUri(link.url))
                 player.prepare()
@@ -112,12 +138,33 @@ fun ChannelPreview(channel: LiveChannel?, playback: LivePlayback, modifier: Modi
                 }
             },
         )
-        if (!playing && status.isNotEmpty()) {
-            Text(status, style = Tokens.Body, color = Tokens.TextSecondary, maxLines = 2, modifier = Modifier.align(Alignment.Center).padding(Spacing.S2))
-        }
-        if (playing && channel != null) {
-            Text(
-                PortalText.decodeEntities(channel.name), style = Tokens.Body, color = Tokens.TextPrimary, maxLines = 1,
+        when (val state = previewState) {
+            PreviewState.Empty -> Text(
+                "Move to a channel to see what it shows",
+                style = Tokens.Body,
+                color = Tokens.TextSecondary,
+                maxLines = 2,
+                modifier = Modifier.align(Alignment.Center).padding(Spacing.S2),
+            )
+            is PreviewState.Settling, is PreviewState.Resolving -> Text(
+                "Preview…",
+                style = Tokens.Body,
+                color = Tokens.TextSecondary,
+                maxLines = 2,
+                modifier = Modifier.align(Alignment.Center).padding(Spacing.S2),
+            )
+            PreviewState.Unavailable -> Text(
+                "No preview for this channel",
+                style = Tokens.Body,
+                color = Tokens.TextSecondary,
+                maxLines = 2,
+                modifier = Modifier.align(Alignment.Center).padding(Spacing.S2),
+            )
+            is PreviewState.Playing -> Text(
+                PortalText.decodeEntities(state.channel.name),
+                style = Tokens.Body,
+                color = Tokens.TextPrimary,
+                maxLines = 1,
                 modifier = Modifier.align(Alignment.BottomStart).padding(Spacing.S1).background(Tokens.BgCanvas.copy(alpha = 0.7f)).padding(horizontal = Spacing.S1),
             )
         }

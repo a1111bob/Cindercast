@@ -77,6 +77,12 @@ class ProfilesModel(
 
 private enum class Mode { PICK, MANAGE, EDIT }
 
+private sealed interface ProfileDialog {
+    data object None : ProfileDialog
+    data class ConfirmDelete(val profile: ProfileInfo) : ProfileDialog
+    data class KidsCategories(val profile: ProfileInfo) : ProfileDialog
+}
+
 /**
  * Who is watching: a tile per profile (Select to start as that profile), Manage to add, edit or delete, and the household PIN.
  * The shell checks the PIN before Manage opens, so the screen itself holds no security logic.
@@ -85,11 +91,10 @@ private enum class Mode { PICK, MANAGE, EDIT }
 fun ProfilesScreen(model: ProfilesModel, memory: FocusMemory, startInManage: Boolean = false, modifier: Modifier = Modifier) {
     var mode by remember { mutableStateOf(if (startInManage) Mode.MANAGE else Mode.PICK) }
     var editing by remember { mutableStateOf<ProfileInfo?>(null) }           // null while adding
-    var confirmDelete by remember { mutableStateOf<ProfileInfo?>(null) }
-    var kidsPicker by remember { mutableStateOf<ProfileInfo?>(null) }
+    var dialog by remember { mutableStateOf<ProfileDialog>(ProfileDialog.None) }
 
     fun back() { when { mode == Mode.EDIT -> mode = Mode.MANAGE; mode == Mode.MANAGE && !startInManage -> mode = Mode.PICK; else -> model.onClose?.invoke() } }
-    BackHandler(enabled = kidsPicker == null && confirmDelete == null && (mode != Mode.PICK || model.onClose != null)) { back() }
+    BackHandler(enabled = dialog == ProfileDialog.None && (mode != Mode.PICK || model.onClose != null)) { back() }
     LaunchedEffect(mode) {
         withFrameNanos { }
         memory.tryFocus(when (mode) {
@@ -143,19 +148,18 @@ fun ProfilesScreen(model: ProfilesModel, memory: FocusMemory, startInManage: Boo
                 Text("The PIN protects Settings, profile changes and adult categories. Kids profiles need it to leave. Back on the remote also leaves this screen.", style = Tokens.Body, color = Tokens.TextSecondary)
             }
             Mode.EDIT -> EditForm(model, editing, memory, onCancel = { mode = Mode.MANAGE }, onSaved = { d -> model.onSave(d); mode = Mode.MANAGE },
-                onDelete = { confirmDelete = it }, onKidsCategories = { model.onOpenKidsCategories(it); kidsPicker = it })
+                onDelete = { dialog = ProfileDialog.ConfirmDelete(it) }, onKidsCategories = { model.onOpenKidsCategories(it); dialog = ProfileDialog.KidsCategories(it) })
         }
-        kidsPicker?.let { p ->
-            ChoicePicker(
-                "Categories ${p.name} can open", model.kidsChoices, model.kidsAllowed, multi = true,
+        when (val d = dialog) {
+            ProfileDialog.None -> Unit
+            is ProfileDialog.KidsCategories -> ChoicePicker(
+                "Categories ${d.profile.name} can open", model.kidsChoices, model.kidsAllowed, multi = true,
                 note = "Kids see only the categories ticked here, and within them only titles with a known age label at or below the profile's limit.",
-                memory = memory, returnFocusId = "profile-kidscats", onToggle = { id -> model.onToggleKidsCategory(p, id) }, onClose = { kidsPicker = null },
+                memory = memory, returnFocusId = "profile-kidscats", onToggle = { id -> model.onToggleKidsCategory(d.profile, id) }, onClose = { dialog = ProfileDialog.None },
             )
-        }
-        confirmDelete?.let { p ->
-            ChoicePicker(
-                "Delete ${p.name} and everything it saved?", listOf(Choice("yes", "Yes, delete"), Choice("no", "Cancel")), emptySet(), multi = false, note = "Favorites, history and settings for this profile are removed.",
-                memory = memory, returnFocusId = null, onToggle = { id -> if (id == "yes") { model.onDelete(p); mode = Mode.MANAGE } }, onClose = { confirmDelete = null },
+            is ProfileDialog.ConfirmDelete -> ChoicePicker(
+                "Delete ${d.profile.name} and everything it saved?", listOf(Choice("yes", "Yes, delete"), Choice("no", "Cancel")), emptySet(), multi = false, note = "Favorites, history and settings for this profile are removed.",
+                memory = memory, returnFocusId = null, onToggle = { id -> if (id == "yes") { model.onDelete(d.profile); mode = Mode.MANAGE } }, onClose = { dialog = ProfileDialog.None },
             )
         }
     }

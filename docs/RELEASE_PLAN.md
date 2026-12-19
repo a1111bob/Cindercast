@@ -58,7 +58,7 @@ subscription, no provider is named. A rejection is possible, so the GitHub APK s
   (outside the repo and Google Drive; `release.properties` holds the passwords, chmod 600). **Owner action: make an offline
   copy of that whole folder (for example an encrypted USB stick) now.** Losing it means every install must be removed before an update.
   `scripts/build_release.sh` builds, tests, signs and verifies; a clone without the key builds an unsigned APK.
-- **Release build:** code and resource shrinking on, 32-bit ABI only, versionName 0.1.1 / versionCode 2 as of 2026-11-25 (versionCode rises each release; 0.1.0 was code 1). About 2.5 MB.
+- **Release build:** code and resource shrinking on, 32-bit ABI only, versionName 0.1.3 / versionCode 4 (versionCode rises each release; 0.1.0 was code 1). About 2.8 MB.
 - **In-app update check: not in 0.1.** It needs the "install unknown apps" permission, which store builds should not carry.
   GitHub Releases plus the Downloader app is the sideload path; stores update themselves. Revisit for a sideload-only flavour.
 - **Order of stores:** Amazon Appstore first (it is the Fire TV store), Google Play later if wanted. Publisher: an individual account.

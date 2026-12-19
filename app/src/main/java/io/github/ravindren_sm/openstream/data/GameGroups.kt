@@ -60,7 +60,7 @@ object GameGroups {
             // The title most feeds use among those naming both teams.
             val full = b.feeds.map { name(it) }.filter { b.teams.size == 2 && SportsLogic.teamsIn(it) == b.teams }
             val title = full.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: name(b.feeds.first())
-            val key = (if (b.teams.size == 2) b.teams.sorted().joinToString("-") else b.generic) + "@" + b.start / (6 * 3600)
+            val key = (if (b.teams.size == 2) b.teams.sorted().joinToString("-") else b.generic) + "@" + b.start
             GameGroup(key, title, b.teams, b.feeds.sortedWith(compareBy({ it.channel.number.toIntOrNull() ?: Int.MAX_VALUE }, { it.channel.id })))
         }
     }

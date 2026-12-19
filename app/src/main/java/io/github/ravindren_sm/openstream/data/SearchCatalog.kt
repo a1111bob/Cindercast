@@ -23,8 +23,11 @@ object SearchRanking {
     const val MIN_QUERY = 2
     const val MAX_CHANNELS = 30
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val TRAILING_TAG_REGEX = Regex("\\s*[(\\[][^)\\]]*[)\\]]\\s*$")
+
     /** The text as the viewer would compare it: HTML entities decoded, lower case, spaces collapsed. */
-    fun normalize(text: String): String = PortalText.decodeEntities(text).lowercase().trim().replace(Regex("\\s+"), " ")
+    fun normalize(text: String): String = PortalText.decodeEntities(text).lowercase().trim().replace(WHITESPACE_REGEX, " ")
 
     /** The exact title first, then titles that start with the query, then those containing it, then the rest (the portal matched them on other fields). Order within a group is kept. */
     fun rank(items: List<VodItem>, query: String, personal: Personalization? = null): List<VodItem> {
@@ -32,7 +35,7 @@ object SearchRanking {
         fun group(item: VodItem): Int {
             val name = normalize(item.name)
             // The exact title (ignoring a trailing "(Hindi)" or "[4K]" style tag) before longer names that start the same.
-            val bare = name.replace(Regex("\\s*[(\\[][^)\\]]*[)\\]]\\s*$"), "").trim()
+            val bare = name.replace(TRAILING_TAG_REGEX, "").trim()
             return when { name == q || bare == q -> 0; name.startsWith(q) -> 1; q in name -> 2; else -> 3 }
         }
         // Relevance first (starts with, contains, other); inside each group what the viewer watches comes first; then the portal's order.
@@ -134,15 +137,17 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
 
         /** Reads up to [pages] pages for [category] into [titles]: null if not connected, false if the first request failed. */
         fun read(category: String, pages: Int, onPage: (VodItem) -> Unit = {}): Boolean? {
+            var fetched = 0
+            val known = titles.mapTo(HashSet()) { it.id }
             for (page in 1..pages) {
                 var parsed: io.github.ravindren_sm.openstream.provider.VodPage? = null
                 val result = session.withSession { m -> m.call { c -> val (r, p) = c.vodSearch(q, page, category); parsed = p; r } } ?: return null
                 val p = parsed
                 if (!result.ok || p == null) return page > 1                // keep what was read after page 1
-                val known = titles.mapTo(HashSet()) { it.id }
-                titles += p.items.filter { it.id !in known }
+                titles += p.items.filter { known.add(it.id) }
                 p.items.forEach(onPage)
-                if (!p.hasMore(p.items.size * page)) return true
+                fetched += p.items.size
+                if (!p.hasMore(fetched)) return true
                 if (page == pages) truncated = true
             }
             return true

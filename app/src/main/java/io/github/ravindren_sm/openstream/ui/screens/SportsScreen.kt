@@ -440,7 +440,7 @@ private fun GamePage(
             state = state.feedState, verticalArrangement = Arrangement.spacedBy(Spacing.S1),
             modifier = Modifier.weight(1f).fillMaxHeight().enterAt(memory) { sportsRowFocusId(state.feedState.firstVisibleItemIndex) },
         ) {
-            itemsIndexed(channels, key = { _, c -> c.id }) { i, ch ->
+            itemsIndexed(channels, key = { i, c -> "$i:${c.id}" }) { i, ch ->
                 val programme = game.feeds.getOrNull(i)?.programme
                 OsFocusable(
                     id = sportsRowFocusId(i), memory = memory, variant = FocusVariant.ROW, modifier = Modifier.fillMaxWidth(),

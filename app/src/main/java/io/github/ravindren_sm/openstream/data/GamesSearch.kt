@@ -1,13 +1,13 @@
 package io.github.ravindren_sm.openstream.data
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.ravindren_sm.openstream.provider.EpgProgramme
 import io.github.ravindren_sm.openstream.provider.LiveChannel
 import io.github.ravindren_sm.openstream.provider.LiveGenre
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,6 +22,17 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.coroutines.coroutineContext
+
+/** Which kind of pass [GamesSearch] is running or paused in. */
+enum class ScanMode { BACKGROUND, PROGRESSIVE, EXTENDED }
+
+/** Explicit state machine for [GamesSearch] background and on-request passes. */
+sealed interface GamesScanState {
+    /** No pass is active. [extended] stays true once an extended pass has finished, until a new [GamesSearch.refresh] begins. */
+    data class Idle(val extended: Boolean = false) : GamesScanState
+    data class Scanning(val mode: ScanMode, val checked: Int, val queued: Int, val current: String) : GamesScanState
+    data class Paused(val mode: ScanMode, val checked: Int, val queued: Int) : GamesScanState
+}
 
 /**
  * Finds games of the [League]s (NFL, college football, soccer, cricket, Formula 1) on live channels, in one pass. The portal has no bulk guide (get_epg_info answers empty), so each channel's short guide
@@ -52,22 +63,38 @@ class GamesSearch(
     /** The listings to show: the last finished pass (or, on a first pass, what has been found so far). */
     var listings: List<SportsLogic.NflListing> by mutableStateOf(emptyList())
         private set
-    var checked: Int by mutableIntStateOf(0)
-        private set
-    var queued: Int by mutableIntStateOf(0)
-        private set
-    /** What is being read now, for the status line ("SPORTS | ESPN+"); empty when no pass is running. */
-    var current: String by mutableStateOf("")
-        private set
-    /** True while a pass is under way (it may be paused, for example during playback). */
-    var running: Boolean by mutableStateOf(false)
+    /** Current state of the scan pass (idle, actively scanning, or paused after cancellation). */
+    var scanState: GamesScanState by mutableStateOf(GamesScanState.Idle())
         private set
     /** When the last pass finished (epoch milliseconds), or 0 if none has. */
     var finishedAt: Long by mutableLongStateOf(0L)
         private set
+
+    val checked: Int
+        get() = when (val s = scanState) {
+            is GamesScanState.Scanning -> s.checked
+            is GamesScanState.Paused -> s.checked
+            is GamesScanState.Idle -> 0
+        }
+    val queued: Int
+        get() = when (val s = scanState) {
+            is GamesScanState.Scanning -> s.queued
+            is GamesScanState.Paused -> s.queued
+            is GamesScanState.Idle -> 0
+        }
+    /** What is being read now, for the status line ("SPORTS | ESPN+"); empty when no pass is running. */
+    val current: String
+        get() = (scanState as? GamesScanState.Scanning)?.current.orEmpty()
+    /** True while a pass is under way (it may be paused, for example during playback). */
+    val running: Boolean
+        get() = scanState !is GamesScanState.Idle
     /** True once the extended stage (every other sports group) has run or is running. */
-    var extended: Boolean by mutableStateOf(false)
-        private set
+    val extended: Boolean
+        get() = when (val s = scanState) {
+            is GamesScanState.Idle -> s.extended
+            is GamesScanState.Scanning -> s.mode == ScanMode.EXTENDED
+            is GamesScanState.Paused -> s.mode == ScanMode.EXTENDED
+        }
 
     /** One pass at a time: the background refresh and "Check more channels" never run together. */
     private val lock = Mutex()
@@ -80,8 +107,12 @@ class GamesSearch(
      * saved was still on (the last finished pass is so old that every programme in it has ended). Keeping such a list until the
      * pass finishes would show an empty page for minutes; a run once showed a five-day-old, all-ended list as "no games".
      */
-    var progressive: Boolean by mutableStateOf(false)
-        private set
+    val progressive: Boolean
+        get() = when (val s = scanState) {
+            is GamesScanState.Scanning -> s.mode == ScanMode.PROGRESSIVE
+            is GamesScanState.Paused -> s.mode == ScanMode.PROGRESSIVE
+            is GamesScanState.Idle -> false
+        }
 
     /** Time for a new pass: none has finished, or the last one is older than [everyMillis]. */
     fun due(everyMillis: Long = REFRESH_MILLIS, nowMillis: Long = System.currentTimeMillis()) = finishedAt == 0L || nowMillis - finishedAt >= everyMillis
@@ -102,39 +133,72 @@ class GamesSearch(
 
     /** Runs (or resumes) a pass over the likely channels. Cancellable between channels; a cancelled pass resumes where it stopped. */
     suspend fun refresh(genres: List<LiveGenre>) = lock.withLock {
+        val state = scanState
         // Two callers can queue on the lock (the background loop, and Sports opened before any result): the second one finds
         // a pass that has just finished and does nothing.
-        if (!running && finishedAt != 0L && System.currentTimeMillis() - finishedAt < 60_000) return@withLock
-        if (!running) {
-            seenKeys.clear(); groupChannels.clear(); found = emptyList(); checked = 0; queued = 0; extended = false
-            progressive = finishedAt == 0L || current().isEmpty()
-            if (progressive) listings = emptyList()
+        if (state is GamesScanState.Idle && finishedAt != 0L && System.currentTimeMillis() - finishedAt < 60_000) return@withLock
+        val (mode, startChecked, startQueued) = when (state) {
+            is GamesScanState.Paused -> Triple(state.mode, state.checked, state.queued)
+            is GamesScanState.Scanning -> Triple(state.mode, state.checked, state.queued)
+            is GamesScanState.Idle -> {
+                seenKeys.clear(); groupChannels.clear(); found = emptyList()
+                val nextMode = if (finishedAt == 0L || current().isEmpty()) ScanMode.PROGRESSIVE else ScanMode.BACKGROUND
+                if (nextMode == ScanMode.PROGRESSIVE) listings = emptyList()
+                Triple(nextMode, 0, 0)
+            }
         }
-        running = true
-        current = "channels named NFL"
-        checkAll(searchByName("NFL"))
-        for (g in genres.filter { SportsLogic.isNflChannel(it.title) }) scanGroup(g, networksOnly = false)
-        for (g in genres.filter { Leagues.isLeagueGroup(it.title) && !SportsLogic.isNflChannel(it.title) }) scanGroup(g, networksOnly = false)
-        for (g in genres.filter { Leagues.scan(it.title) == SportsLogic.NflScan.ALL_CHANNELS && isCarrierGroup(it.title) && !Leagues.isLeagueGroup(it.title) }) scanGroup(g, networksOnly = false)
-        for (g in genres.filter { Leagues.scan(it.title) == SportsLogic.NflScan.NETWORKS_ONLY }) scanGroup(g, networksOnly = true)
-        // The network channels (ESPN, FOX Sports, CBS Sports, NFL Network...) of the general sports groups, such as one plainly
-        // called "SPORTS"; the rest of those groups waits for [extend].
-        for (g in otherSportsGroups(genres)) scanGroup(g, networksOnly = true)
-        finish()
+        scanState = GamesScanState.Scanning(mode, startChecked, startQueued, "channels named NFL")
+        try {
+            checkAll(searchByName("NFL"))
+            for (g in genres.filter { SportsLogic.isNflChannel(it.title) }) scanGroup(g, networksOnly = false)
+            for (g in genres.filter { Leagues.isLeagueGroup(it.title) && !SportsLogic.isNflChannel(it.title) }) scanGroup(g, networksOnly = false)
+            for (g in genres.filter { Leagues.scan(it.title) == SportsLogic.NflScan.ALL_CHANNELS && isCarrierGroup(it.title) && !Leagues.isLeagueGroup(it.title) }) scanGroup(g, networksOnly = false)
+            for (g in genres.filter { Leagues.scan(it.title) == SportsLogic.NflScan.NETWORKS_ONLY }) scanGroup(g, networksOnly = true)
+            // The network channels (ESPN, FOX Sports, CBS Sports, NFL Network...) of the general sports groups, such as one plainly
+            // called "SPORTS"; the rest of those groups waits for [extend].
+            for (g in otherSportsGroups(genres)) scanGroup(g, networksOnly = true)
+            finish(extended = mode == ScanMode.EXTENDED)
+        } catch (e: CancellationException) {
+            pauseCurrentScan()
+            throw e
+        }
     }
 
     /** Reads every other sports group too (slower; on request). Adds to the current listings. */
     suspend fun extend(genres: List<LiveGenre>) = lock.withLock {
-        extended = true; running = true
+        val (startChecked, startQueued) = when (val s = scanState) {
+            is GamesScanState.Paused -> if (s.mode == ScanMode.EXTENDED) s.checked to s.queued else 0 to 0
+            is GamesScanState.Scanning -> s.checked to s.queued
+            is GamesScanState.Idle -> 0 to 0
+        }
         found = listings
-        for (g in otherSportsGroups(genres)) scanGroup(g, networksOnly = false)
-        finish()
+        scanState = GamesScanState.Scanning(ScanMode.EXTENDED, startChecked, startQueued, "")
+        try {
+            for (g in otherSportsGroups(genres)) scanGroup(g, networksOnly = false)
+            finish(extended = true)
+        } catch (e: CancellationException) {
+            pauseCurrentScan()
+            throw e
+        }
     }
 
-    private fun finish() {
+    private fun finish(extended: Boolean) {
         listings = SportsLogic.order(found)
-        current = ""; running = false; progressive = false; finishedAt = System.currentTimeMillis()
+        scanState = GamesScanState.Idle(extended = extended)
+        finishedAt = System.currentTimeMillis()
         save(encode(listings, finishedAt))
+    }
+
+    private fun pauseCurrentScan() {
+        val s = scanState
+        if (s is GamesScanState.Scanning) {
+            scanState = GamesScanState.Paused(s.mode, s.checked, s.queued)
+        }
+    }
+
+    private fun updateScanning(transform: (GamesScanState.Scanning) -> GamesScanState.Scanning) {
+        val s = scanState
+        if (s is GamesScanState.Scanning) scanState = transform(s)
     }
 
     private fun otherSportsGroups(genres: List<LiveGenre>) =
@@ -156,7 +220,7 @@ class GamesSearch(
     }
 
     private suspend fun scanGroup(g: LiveGenre, networksOnly: Boolean) {
-        current = g.title
+        updateScanning { it.copy(current = g.title) }
         val channels = groupChannels[g.id] ?: run {
             val list = ArrayList<LiveChannel>()
             var page = 1
@@ -176,12 +240,12 @@ class GamesSearch(
     private suspend fun checkAll(channels: List<LiveChannel>, guard: DeadGroupGuard? = null) {
         // Keys are claimed only once a channel has been read, so a pass cancelled mid-group reads the rest when it resumes.
         val fresh = channels.filter { SportsLogic.channelKey(it.name) !in seenKeys }.distinctBy { SportsLogic.channelKey(it.name) }
-        queued += fresh.size
+        updateScanning { it.copy(queued = it.queued + fresh.size) }
         for (ch in fresh) {
             coroutineContext.ensureActive()
             val programmes = loader.load(ch)
             seenKeys += SportsLogic.channelKey(ch.name)
-            checked++
+            updateScanning { it.copy(checked = it.checked + 1) }
             if (programmes != null) {
                 val hits = Leagues.listings(ch, programmes, nowSec())
                 if (hits.isNotEmpty()) {
@@ -240,6 +304,3 @@ class GamesSearch(
         } catch (_: Exception) { emptyList<SportsLogic.NflListing>() to 0L }
     }
 }
-
-/** The earlier name, kept so existing callers compile. */
-typealias NflSearch = GamesSearch

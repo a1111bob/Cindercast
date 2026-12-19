@@ -627,6 +627,9 @@ class StalkerClient(
         const val ALL_CHANNELS_MAX_BYTES = 8_000_000
 
         private val JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+        private val STREAM_URL_REGEX = Regex("(?i)\\b(https?|rtmp|rtsp|udp|rtp)://\\S+")
+        private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+        private val BASE64_LIKE_REGEX = Regex("^[A-Za-z0-9+/=_-]{16,}$")
 
         /** Parses {"js": ...} and returns the inner element; null if not JSON or no "js". */
         fun parseJs(body: ByteArray): JsonElement? = try {
@@ -635,7 +638,7 @@ class StalkerClient(
 
         /** "ffmpeg http://x/y" -> "http://x/y"; plain URLs unchanged; null if no URL. */
         fun streamUrlFromCmd(cmd: String): String? =
-            Regex("(?i)\\b(https?|rtmp|rtsp|udp|rtp)://\\S+").find(cmd)?.value
+            STREAM_URL_REGEX.find(cmd)?.value
 
         /** Non-identifying description of a cmd: prefix word + scheme + whether it is a placeholder host. */
         fun cmdShape(cmd: String): String {
@@ -648,7 +651,7 @@ class StalkerClient(
             val hostKind = when {
                 host == null -> "unparsed host"
                 host == "localhost" || host == "127.0.0.1" -> "localhost (needs create_link)"
-                Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(host) -> "remote IP address"
+                IPV4_REGEX.matches(host) -> "remote IP address"
                 u?.host == null -> "remote host (non-standard name)"
                 else -> "remote host"
             }
@@ -679,7 +682,7 @@ class StalkerClient(
                 c.isEmpty() -> "empty"
                 c.contains("://") -> "url: " + cmdShape(c)
                 c.startsWith("/") -> "server path"
-                Regex("^[A-Za-z0-9+/=_-]{16,}$").matches(c) -> "base64-like (${c.length} chars)"
+                BASE64_LIKE_REGEX.matches(c) -> "base64-like (${c.length} chars)"
                 else -> "other (${c.length} chars)"
             }
         }

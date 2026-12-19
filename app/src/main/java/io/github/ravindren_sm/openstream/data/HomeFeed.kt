@@ -47,9 +47,10 @@ class HomeFeed(private val vod: VodCatalog, private val live: LiveCatalog, priva
     }
 
     fun channelsOf(genreId: String, limit: Int = 12): List<LiveChannel>? {
-        channels[genreId]?.let { if (nowMillis() - it.at < ttlMillis) return it.value }
+        channels[genreId]?.let { if (nowMillis() - it.at < ttlMillis) return it.value.take(limit) }
         val r = live.channels(genreId, 1) as? CatalogResult.Ok ?: return null
-        return r.value.items.take(limit).also { channels[genreId] = Entry(it, nowMillis()) }
+        channels[genreId] = Entry(r.value.items, nowMillis())
+        return r.value.items.take(limit)
     }
 
     fun forget() { titles.clear(); channels.clear() }

@@ -3,6 +3,7 @@ package io.github.ravindren_sm.openstream.data
 import io.github.ravindren_sm.openstream.provider.EpgProgramme
 import io.github.ravindren_sm.openstream.provider.LiveChannel
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -38,6 +39,25 @@ class GamesSearchStalenessTest {
         s.restore(listOf(listing(1_000, 5_000)), savedAt = 1_000_000)
         assertFalse(s.due(nowMillis = 1_000_000 + GamesSearch.REFRESH_MILLIS - 1))
         assertTrue(s.due(nowMillis = 1_000_000 + GamesSearch.REFRESH_MILLIS))
+    }
+
+    @Test fun initialScanStateIsIdleWithDerivedPropertiesCleared() {
+        val s = search(nowSec = 1_000)
+        assertEquals(GamesScanState.Idle(extended = false), s.scanState)
+        assertFalse(s.running)
+        assertFalse(s.progressive)
+        assertFalse(s.extended)
+        assertEquals(0, s.checked)
+        assertEquals(0, s.queued)
+        assertEquals("", s.current)
+    }
+
+    @Test fun restoreDoesNotLeaveIdleScanState() {
+        val s = search(nowSec = 3_000)
+        s.restore(listOf(listing(1_000, 5_000)), savedAt = 2_000_000)
+        assertEquals(GamesScanState.Idle(extended = false), s.scanState)
+        assertFalse(s.running)
+        assertFalse(s.progressive)
     }
 }
 

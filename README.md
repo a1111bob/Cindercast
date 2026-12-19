@@ -9,7 +9,7 @@ D-pad navigation, reliable focus, and fast paging through very large catalogs.
 Cindercast bundles **no channels, no content and no provider**. You bring the portal address and the registered MAC
 address from your own subscription. There are no accounts, analytics or ads (see [docs/PRIVACY.md](docs/PRIVACY.md)).
 
-> Status: in active development (version 0.1.1) and tested daily on a Fire TV Stick 4K Plus. There is no published
+> Status: in active development (version 0.1.3) and tested daily on a Fire TV Stick 4K Plus. There is no published
 > release yet; build it from source (below). The release plan is in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
 ## What it does

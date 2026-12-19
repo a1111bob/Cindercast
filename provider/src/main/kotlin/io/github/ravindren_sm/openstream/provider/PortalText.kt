@@ -6,7 +6,7 @@ package io.github.ravindren_sm.openstream.provider
  */
 object PortalText {
     private val NUMERIC = Regex("&#(x[0-9a-fA-F]+|[0-9]+);")
-    private val NAMED = mapOf("&amp;" to "&", "&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&apos;" to "'", "&nbsp;" to " ")
+    private val NAMED = mapOf("&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&apos;" to "'", "&nbsp;" to " ", "&amp;" to "&")
 
     fun decodeEntities(text: String): String {
         if ('&' !in text) return text

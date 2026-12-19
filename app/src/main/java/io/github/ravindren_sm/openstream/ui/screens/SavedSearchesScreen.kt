@@ -59,6 +59,12 @@ class SavedResults(val items: List<VodItem>, val total: Int)
  * listed on the left; Select runs one and shows its titles as a poster grid. Edit changes it, "+ New search" makes another.
  * Needs the title index (Settings builds it); without it the screen says so.
  */
+private sealed interface SavedEditorState {
+    data object Closed : SavedEditorState
+    data object Creating : SavedEditorState
+    data class Editing(val search: SavedSearch) : SavedEditorState
+}
+
 @Composable
 fun SavedSearchesScreen(
     searches: List<SavedSearch>,
@@ -76,8 +82,7 @@ fun SavedSearchesScreen(
     newId: () -> String,
     modifier: Modifier = Modifier,
 ) {
-    var editing: SavedSearch? by remember { mutableStateOf(null) }
-    var creating by remember { mutableStateOf(false) }
+    var editorState by remember { mutableStateOf<SavedEditorState>(SavedEditorState.Closed) }
     val selected = searches.firstOrNull { it.id == selectedId }
 
     Box(modifier.fillMaxSize()) {
@@ -98,7 +103,7 @@ fun SavedSearchesScreen(
                         }
                     }
                 }
-                OsFocusable(id = SAVED_NEW_ID, memory = memory, variant = FocusVariant.ROW, modifier = Modifier.fillMaxWidth(), onSelect = { creating = true }) { _ ->
+                OsFocusable(id = SAVED_NEW_ID, memory = memory, variant = FocusVariant.ROW, modifier = Modifier.fillMaxWidth(), onSelect = { editorState = SavedEditorState.Creating }) { _ ->
                     Text("+  New search", style = Tokens.BodyLarge, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp))
                 }
             }
@@ -113,18 +118,19 @@ fun SavedSearchesScreen(
                         style = Tokens.BodyLarge, color = Tokens.TextSecondary,
                     )
                     selected == null -> Text("Choose a search on the left.", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
-                    else -> SavedResultsPane(selected, results, loading, portalUrl, memory, isFavorite, onOpen, onEdit = { editing = selected })
+                    else -> SavedResultsPane(selected, results, loading, portalUrl, memory, isFavorite, onOpen, onEdit = { editorState = SavedEditorState.Editing(selected) })
                 }
             }
         }
-        if (creating) SavedSearchEditor(
-            initial = SavedSearch(id = newId(), name = ""), isNew = true, memory = memory,
-            onSave = { onSave(it); creating = false }, onCancel = { creating = false }, onDelete = {},
-        )
-        editing?.let { e ->
-            SavedSearchEditor(
-                initial = e, isNew = false, memory = memory,
-                onSave = { onSave(it); editing = null }, onCancel = { editing = null }, onDelete = { onDelete(e); editing = null },
+        when (val state = editorState) {
+            SavedEditorState.Closed -> Unit
+            SavedEditorState.Creating -> SavedSearchEditor(
+                initial = SavedSearch(id = newId(), name = ""), isNew = true, memory = memory,
+                onSave = { onSave(it); editorState = SavedEditorState.Closed }, onCancel = { editorState = SavedEditorState.Closed }, onDelete = {},
+            )
+            is SavedEditorState.Editing -> SavedSearchEditor(
+                initial = state.search, isNew = false, memory = memory,
+                onSave = { onSave(it); editorState = SavedEditorState.Closed }, onCancel = { editorState = SavedEditorState.Closed }, onDelete = { onDelete(state.search); editorState = SavedEditorState.Closed },
             )
         }
     }

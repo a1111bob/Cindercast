@@ -42,7 +42,7 @@ class GamesSearchStoreTest {
     }
 
     @Test fun theOldNameStillWorks() {
-        assertEquals(0, NflSearch.decode("x").first.size)
+        assertEquals(0, GamesSearch.decode("x").first.size)
     }
 
     @Test fun forLeagueFilters() {

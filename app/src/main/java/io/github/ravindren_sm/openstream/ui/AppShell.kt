@@ -146,6 +146,14 @@ import io.github.ravindren_sm.openstream.ui.theme.Tokens
  * ([NavStack.restoreFocusId]); if that element no longer exists it falls back to the screen's
  * initial focus, then to the active tab. Back pops the stack; at the root it calls [onExit].
  */
+private sealed interface ProfileOverlay {
+    data object Closed : ProfileOverlay
+    data class Pick(val required: Boolean, val returnFocusId: String? = null) : ProfileOverlay
+    data class Manage(val returnFocusId: String? = null) : ProfileOverlay
+}
+
+private data class PinPrompt(val title: String, val choosing: Boolean, val onAuthorized: () -> Unit)
+
 @Composable
 fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     // First run (or unreadable settings) starts on the setup screen; otherwise on Home.
@@ -195,20 +203,28 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     var profiles by remember { mutableStateOf<List<ProfileInfo>>(emptyList()) }
     val profilePrefs = remember { appContext.getSharedPreferences("profiles", android.content.Context.MODE_PRIVATE) }
     // "Who's watching?": shown at launch when there is more than one profile (the choice is then required), or on request.
-    var profileScreen by remember { mutableStateOf<String?>(null) }            // null, "pick" or "manage"
-    var profileScreenRequired by remember { mutableStateOf(false) }
+    var profileOverlay by remember { mutableStateOf<ProfileOverlay>(ProfileOverlay.Closed) }
     // The element that opened the profiles layer (for example Settings' Manage row): focus goes back there when it closes.
-    var profileReturnFocus by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(profileScreen) {
-        if (profileScreen == null) profileReturnFocus?.let { id ->
-            androidx.compose.runtime.withFrameNanos { }
-            memory.tryFocus(id); profileReturnFocus = null
+    var lastProfileOverlay by remember { mutableStateOf<ProfileOverlay>(ProfileOverlay.Closed) }
+    LaunchedEffect(profileOverlay) {
+        val prev = lastProfileOverlay
+        lastProfileOverlay = profileOverlay
+        if (profileOverlay is ProfileOverlay.Closed) {
+            val returnId = when (prev) {
+                is ProfileOverlay.Pick -> prev.returnFocusId
+                is ProfileOverlay.Manage -> prev.returnFocusId
+                ProfileOverlay.Closed -> null
+            }
+            returnId?.let { id ->
+                androidx.compose.runtime.withFrameNanos { }
+                memory.tryFocus(id)
+            }
         }
     }
     LaunchedEffect(Unit) {
         val list = withContext(Dispatchers.IO) { repo.ensureDefaultProfile(); repo.profiles() }
         profiles = list
-        if (list.size > 1) { profileScreen = "pick"; profileScreenRequired = true }
+        if (list.size > 1) profileOverlay = ProfileOverlay.Pick(required = true, returnFocusId = null)
         else profileId = list.first().id
     }
     val profile: ProfileInfo? = profiles.firstOrNull { it.id == profileId }
@@ -295,20 +311,20 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
         { c -> profile == null || ParentalPolicy.categoryVisible(profile, c.id, io.github.ravindren_sm.openstream.provider.PortalText.decodeEntities(c.title), kidsAllowed) }
     }
     // The household PIN: ask for it before an action, or set one first when none exists yet.
-    var pinFlow by remember { mutableStateOf<Triple<String, Boolean, () -> Unit>?>(null) }     // title, choosing a new PIN, what to do afterwards
+    var pinPrompt by remember { mutableStateOf<PinPrompt?>(null) }
     val shellScope = rememberCoroutineScope()
     fun withPin(title: String, action: () -> Unit) {
-        shellScope.launch { if (!withContext(Dispatchers.IO) { repo.pins.isSet() }) action() else pinFlow = Triple(title, false, action) }
+        shellScope.launch { if (!withContext(Dispatchers.IO) { repo.pins.isSet() }) action() else pinPrompt = PinPrompt(title, false, action) }
     }
-    fun choosePin(title: String, action: () -> Unit) { pinFlow = Triple(title, true, action) }
+    fun choosePin(title: String, action: () -> Unit) { pinPrompt = PinPrompt(title, true, action) }
 
     // ---- profile actions ----
     var pinIsSet by remember { mutableStateOf(false) }
-    LaunchedEffect(pinFlow == null, profiles) { pinIsSet = withContext(Dispatchers.IO) { repo.pins.isSet() } }
+    LaunchedEffect(pinPrompt == null, profiles) { pinIsSet = withContext(Dispatchers.IO) { repo.pins.isSet() } }
     fun startAs(p: ProfileInfo) {
         profileId = p.id
         profilePrefs.edit().putLong("last_profile", p.id).apply()
-        profileScreen = null; profileScreenRequired = false
+        profileOverlay = ProfileOverlay.Closed
         searchState.query = ""; searchState.phase = SearchPhase.Idle; searchState.shown = null; searchState.shownKey = null; showDetail = null
         stack = NavStack.start(Route.HOME)
     }
@@ -320,26 +336,34 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
         val before = profiles.firstOrNull { it.id == d.id }
         val needsPin = (d.isKids && before?.isKids != true) || (d.showAdult && before?.showAdultCategories != true)
         fun doSave() {
-            shellScope.launch(Dispatchers.IO) {
-                val info = ProfileInfo(d.id, d.name, d.isKids, d.maxAgeLevel, d.showAdult, d.colorIndex)
-                val saved = if (d.id == 0L) repo.create(d.name, d.colorIndex, d.isKids, d.maxAgeLevel, d.showAdult) else { repo.update(info, d.colorIndex); info }
-                // A new Kids profile starts with the categories whose names look kid-friendly; an adult can change them afterwards.
-                if (d.isKids && before?.isKids != true) {
-                    val cats = listOf(VodKind.MOVIES, VodKind.SHOWS).flatMap { k -> (vodCatalog.categories(k) as? CatalogResult.Ok)?.value.orEmpty() }
-                    repo.seedKidsAllowed(saved.id, cats.map { it.id to PortalText.decodeEntities(it.title) })
+            shellScope.launch {
+                val (updatedProfiles, updatedKidsAllowed) = withContext(Dispatchers.IO) {
+                    val info = ProfileInfo(d.id, d.name, d.isKids, d.maxAgeLevel, d.showAdult, d.colorIndex)
+                    val saved = if (d.id == 0L) repo.create(d.name, d.colorIndex, d.isKids, d.maxAgeLevel, d.showAdult) else { repo.update(info, d.colorIndex); info }
+                    // A new Kids profile starts with the categories whose names look kid-friendly; an adult can change them afterwards.
+                    if (d.isKids && before?.isKids != true) {
+                        val cats = listOf(VodKind.MOVIES, VodKind.SHOWS).flatMap { k -> (vodCatalog.categories(k) as? CatalogResult.Ok)?.value.orEmpty() }
+                        repo.seedKidsAllowed(saved.id, cats.map { it.id to PortalText.decodeEntities(it.title) })
+                    }
+                    val all = repo.profiles()
+                    val allowed = if (saved.id == profileId) { if (saved.isKids) repo.kidsAllowed(saved.id) else emptySet() } else null
+                    all to allowed
                 }
-                profiles = repo.profiles()
-                if (saved.id == profileId) kidsAllowed = if (saved.isKids) repo.kidsAllowed(saved.id) else emptySet()
+                profiles = updatedProfiles
+                updatedKidsAllowed?.let { kidsAllowed = it }
             }
         }
         // Kids profiles and adult categories only mean something with a PIN: set one first if the household has none.
         if (needsPin) shellScope.launch { if (!withContext(Dispatchers.IO) { repo.pins.isSet() }) choosePin("Choose a PIN to protect Kids profiles") { doSave() } else doSave() } else doSave()
     }
     fun deleteProfile(p: ProfileInfo) {
-        shellScope.launch(Dispatchers.IO) {
-            repo.delete(p.id)
-            val rest = repo.profiles(); profiles = rest
-            if (p.id == profileId) withContext(Dispatchers.Main) { rest.firstOrNull()?.let(::startAs) }
+        shellScope.launch {
+            val rest = withContext(Dispatchers.IO) {
+                repo.delete(p.id)
+                repo.profiles()
+            }
+            profiles = rest
+            if (p.id == profileId) rest.firstOrNull()?.let(::startAs)
         }
     }
     suspend fun verifyPin(pin: String): String? = when (val r = withContext(Dispatchers.IO) { repo.pins.verify(pin) }) {
@@ -395,10 +419,11 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
         searchState.defaultFilters = saved
         if (saved != null) searchState.filters = saved           // the default applies from the start of each visit
     }
-    LaunchedEffect(stack.current.route == Route.SEARCH, connected, vodCatalog) {
-        if (stack.current.route == Route.SEARCH && connected && searchState.categories.isEmpty()) {
+    LaunchedEffect(stack.current.route == Route.SEARCH, connected, vodCatalog, profile?.showAdultCategories) {
+        if (stack.current.route == Route.SEARCH && connected) {
+            val allowAdult = profile?.showAdultCategories == true
             when (val r = withContext(Dispatchers.IO) { vodCatalog.allCategories() }) {
-                is CatalogResult.Ok -> searchState.categories = r.value.filterNot { io.github.ravindren_sm.openstream.profiles.CategoryRules.isAdult(it.title) }
+                is CatalogResult.Ok -> searchState.categories = if (allowAdult) r.value else r.value.filterNot { io.github.ravindren_sm.openstream.profiles.CategoryRules.isAdult(it.title) }
                 is CatalogResult.Failed -> Unit
             }
         }
@@ -406,18 +431,22 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     // Pinned categories and the live group, shown as rows on Home. Pins are per profile; each row asks the portal once and is kept 10 minutes.
     var pins: List<io.github.ravindren_sm.openstream.profiles.db.PinnedCategoryEntity> by remember { mutableStateOf(emptyList()) }
     suspend fun loadPins() {
-        pins = listOf(PinKinds.MOVIES, PinKinds.SHOWS, PinKinds.LIVE).flatMap { repo.pinnedCategories(profileId, it) }
+        pins = withContext(Dispatchers.IO) {
+            listOf(PinKinds.MOVIES, PinKinds.SHOWS, PinKinds.LIVE).flatMap { repo.pinnedCategories(profileId, it) }
+        }
     }
-    LaunchedEffect(profileId) { if (profileId > 0L) withContext(Dispatchers.IO) { loadPins() } }
+    LaunchedEffect(profileId) { if (profileId > 0L) loadPins() }
     val homeFeed = remember(portalEpoch) { HomeFeed(vodCatalog, liveCatalog) }
     var pinnedRows: List<PinnedRow> by remember { mutableStateOf(emptyList()) }
     fun togglePin(kind: String, id: String, title: String) {
-        tileScopeForSearch.launch(Dispatchers.IO) {
-            val exists = pins.any { it.kind == kind && it.categoryId == id }
-            if (exists) repo.unpinCategory(profileId, kind, id)
-            else {
-                if (kind == PinKinds.LIVE) pins.filter { it.kind == PinKinds.LIVE }.forEach { repo.unpinCategory(profileId, PinKinds.LIVE, it.categoryId) }
-                repo.pinCategory(profileId, kind, id, title)
+        tileScopeForSearch.launch {
+            withContext(Dispatchers.IO) {
+                val exists = pins.any { it.kind == kind && it.categoryId == id }
+                if (exists) repo.unpinCategory(profileId, kind, id)
+                else {
+                    if (kind == PinKinds.LIVE) pins.filter { it.kind == PinKinds.LIVE }.forEach { repo.unpinCategory(profileId, PinKinds.LIVE, it.categoryId) }
+                    repo.pinCategory(profileId, kind, id, title)
+                }
             }
             loadPins()
         }
@@ -606,6 +635,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                     pinnedRows = pinnedRows,
                     onOpenPinnedTitle = { item ->
                         if (item.isSeries) {
+                            detailVersions = emptyList()
                             if (showDetail?.show?.id != item.id) showDetail = ShowDetailState(item, vodCatalog)
                             stack = stack.navigate(Route.SHOW_DETAIL, emptyMap(), currentFocusId = memory.focusedId)
                         } else {
@@ -662,6 +692,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                         val focusId = titleFocusId(index)
                         fun open(item: VodItem) {
                             val route = if (item.isSeries) Route.SHOW_DETAIL else Route.MOVIE_DETAIL
+                            detailVersions = emptyList()
                             if (item.isSeries && showDetail?.show?.id != item.id) showDetail = ShowDetailState(item, vodCatalog)
                             stack = stack.navigate(route, mapOf("item" to "$index", "kind" to browse.kind.name), currentFocusId = focusId)
                         }
@@ -716,6 +747,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                     },
                     onOpenTitle = { f ->
                         val item = FavoriteItems.toVod(f)
+                        detailVersions = emptyList()
                         if (f.kind == Kinds.SHOW) {
                             if (showDetail?.show?.id != item.id) showDetail = ShowDetailState(item, vodCatalog)
                             stack = stack.navigate(Route.SHOW_DETAIL, emptyMap(), currentFocusId = memory.focusedId)
@@ -761,8 +793,8 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                         defaultsSummary = searchState.defaultFilters?.summary()?.ifEmpty { null } ?: "None saved (set them in Search, Save as default)",
                         onToggleApplyDefaults = { applyDefaultsEverywhere = !applyDefaultsEverywhere; policyStore.setFlag(profileId, "apply_defaults", applyDefaultsEverywhere) },
                         profileSummary = profile?.let { "${it.name} (${if (it.isKids) "Kids" else "Adult"})" } ?: "No profile",
-                        onSwitchProfile = { profileReturnFocus = memory.focusedId; profileScreen = "pick"; profileScreenRequired = false },
-                        onManageProfiles = { profileReturnFocus = memory.focusedId; withPin("Enter the PIN to manage profiles") { profileScreen = "manage"; profileScreenRequired = false } },
+                        onSwitchProfile = { profileOverlay = ProfileOverlay.Pick(required = false, returnFocusId = memory.focusedId) },
+                        onManageProfiles = { val returnId = memory.focusedId; withPin("Enter the PIN to manage profiles") { profileOverlay = ProfileOverlay.Manage(returnFocusId = returnId) } },
                         tagStatus = tagger.status,
                         onSetTagKey = { tagKeyDialog = true },
                         onToggleTagging = { tagPrefs.edit().putBoolean("tagging_on", !tagPrefs.getBoolean("tagging_on", false)).apply(); tagTick++ },
@@ -919,40 +951,44 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                 onSave = { k -> tagKeyDialog = false; shellScope.launch(Dispatchers.IO) { tagKeyStore.save(k); tagKey = k; tagTick++ } }, onCancel = { tagKeyDialog = false },
             )
         }
-        profileScreen?.let { which ->
-            ProfilesScreen(
-                model = ProfilesModel(
-                    profiles = profiles, currentId = profileId, pinIsSet = pinIsSet,
-                    onClose = if (profileScreenRequired) null else ({ profileScreen = null }),
-                    onChoose = ::chooseProfile, onSave = ::saveProfile, onDelete = ::deleteProfile,
-                    onChangePin = { if (pinIsSet) withPin("Enter the current PIN") { choosePin("Choose a new PIN") {} } else choosePin("Choose a household PIN") {} },
-                    onRemovePin = { withPin("Enter the PIN to remove it") { shellScope.launch(Dispatchers.IO) { repo.pins.clear(); pinIsSet = false } } },
-                    guardManage = { proceed -> withPin("Enter the PIN to manage profiles", proceed) },
-                    kidsChoices = kidsChoices, kidsAllowed = kidsPickAllowed,
-                    onOpenKidsCategories = { p ->
-                        tileScopeForSearch.launch(Dispatchers.IO) {
-                            val cats = listOf(VodKind.MOVIES, VodKind.SHOWS).flatMap { k -> (vodCatalog.categories(k) as? CatalogResult.Ok)?.value.orEmpty() }
-                            kidsChoices = cats.filter { !CategoryRules.isAdult(it.title) }.distinctBy { it.id }.map { io.github.ravindren_sm.openstream.ui.components.Choice(it.id, PortalText.decodeEntities(it.title)) }
-                            kidsPickAllowed = repo.kidsAllowed(p.id)
-                        }
-                    },
-                    onToggleKidsCategory = { p, id ->
-                        tileScopeForSearch.launch(Dispatchers.IO) {
-                            if (id in kidsPickAllowed) repo.disallowKidsCategory(p.id, id)
-                            else repo.allowKidsCategory(p.id, id, kidsChoices.firstOrNull { it.id == id }?.label ?: id)
-                            kidsPickAllowed = repo.kidsAllowed(p.id)
-                            if (p.id == profileId) kidsAllowed = kidsPickAllowed
-                        }
-                    },
-                ),
-                memory = memory, startInManage = which == "manage",
-            )
+        when (val overlay = profileOverlay) {
+            ProfileOverlay.Closed -> Unit
+            is ProfileOverlay.Pick, is ProfileOverlay.Manage -> {
+                val required = overlay is ProfileOverlay.Pick && overlay.required
+                ProfilesScreen(
+                    model = ProfilesModel(
+                        profiles = profiles, currentId = profileId, pinIsSet = pinIsSet,
+                        onClose = if (required) null else ({ profileOverlay = ProfileOverlay.Closed }),
+                        onChoose = ::chooseProfile, onSave = ::saveProfile, onDelete = ::deleteProfile,
+                        onChangePin = { if (pinIsSet) withPin("Enter the current PIN") { choosePin("Choose a new PIN") {} } else choosePin("Choose a household PIN") {} },
+                        onRemovePin = { withPin("Enter the PIN to remove it") { shellScope.launch(Dispatchers.IO) { repo.pins.clear(); pinIsSet = false } } },
+                        guardManage = { proceed -> withPin("Enter the PIN to manage profiles", proceed) },
+                        kidsChoices = kidsChoices, kidsAllowed = kidsPickAllowed,
+                        onOpenKidsCategories = { p ->
+                            tileScopeForSearch.launch(Dispatchers.IO) {
+                                val cats = listOf(VodKind.MOVIES, VodKind.SHOWS).flatMap { k -> (vodCatalog.categories(k) as? CatalogResult.Ok)?.value.orEmpty() }
+                                kidsChoices = cats.filter { !CategoryRules.isAdult(it.title) }.distinctBy { it.id }.map { io.github.ravindren_sm.openstream.ui.components.Choice(it.id, PortalText.decodeEntities(it.title)) }
+                                kidsPickAllowed = repo.kidsAllowed(p.id)
+                            }
+                        },
+                        onToggleKidsCategory = { p, id ->
+                            tileScopeForSearch.launch(Dispatchers.IO) {
+                                if (id in kidsPickAllowed) repo.disallowKidsCategory(p.id, id)
+                                else repo.allowKidsCategory(p.id, id, kidsChoices.firstOrNull { it.id == id }?.label ?: id)
+                                kidsPickAllowed = repo.kidsAllowed(p.id)
+                                if (p.id == profileId) kidsAllowed = kidsPickAllowed
+                            }
+                        },
+                    ),
+                    memory = memory, startInManage = overlay is ProfileOverlay.Manage,
+                )
+            }
         }
-        pinFlow?.let { (title, choosing, action) ->
+        pinPrompt?.let { prompt ->
             PinDialog(
-                title = title, memory = memory, confirmTwice = choosing,
-                onSubmit = { pin -> if (choosing) { withContext(Dispatchers.IO) { repo.pins.set(pin) }; null } else verifyPin(pin) },
-                onDone = { pinFlow = null; action() }, onCancel = { pinFlow = null },
+                title = prompt.title, memory = memory, confirmTwice = prompt.choosing,
+                onSubmit = { pin -> if (prompt.choosing) { withContext(Dispatchers.IO) { repo.pins.set(pin) }; null } else verifyPin(pin) },
+                onDone = { pinPrompt = null; prompt.onAuthorized() }, onCancel = { pinPrompt = null },
             )
         }
     }

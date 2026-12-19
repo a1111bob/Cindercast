@@ -78,8 +78,7 @@ class NavStack private constructor(
     fun resetToTab(tab: Route): NavStack {
         require(tab.isTab) { "not a top-level tab" }
         if (tab == Route.HOME) return NavStack(listOf(RouteEntry(Route.HOME)), restoreFocusId = tabFocusId(tab))
-        // Back from the tab returns to Home with focus on Home's own first item, not on this tab in the bar: the bar would
-        // then highlight one tab while Home is shown.
+        // Opening the tab focuses its tab button; Home's savedFocusId stays null so Back from the tab lands on Home's own first item.
         return NavStack(
             listOf(RouteEntry(Route.HOME), RouteEntry(tab)),
             restoreFocusId = tabFocusId(tab),

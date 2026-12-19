@@ -37,7 +37,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -157,10 +157,19 @@ internal const val STEADY_LIVE_TARGET_OFFSET_MS = 60 * 60_000L
 /** The slowest a live channel plays to keep its reserve: 5 % slower, hard to notice, with the pitch kept. */
 internal const val STEADY_LIVE_MIN_SPEED = 0.95f
 
-private sealed interface Phase {
-    data object Resolving : Phase
-    data object Playing : Phase
-    class Failed(val message: String) : Phase
+private sealed interface LivePlaybackState {
+    data object Resolving : LivePlaybackState
+    data class HoldingReserve(val secondsLeft: Long) : LivePlaybackState
+    data object Playing : LivePlaybackState
+    data object Recovering : LivePlaybackState
+    data class Failed(val message: String) : LivePlaybackState
+}
+
+private sealed interface PlayerOverlay {
+    data object None : PlayerOverlay
+    data object MiniList : PlayerOverlay
+    data object Tracks : PlayerOverlay
+    data object Quality : PlayerOverlay
 }
 
 /**
@@ -199,13 +208,11 @@ fun LivePlayerScreen(
     // Another quality version of the listed channel, chosen in the quality list; changing channel drops it.
     var version: LiveChannel? by remember { mutableStateOf(null) }
     val channel: LiveChannel? = version ?: channels.items.getOrNull(index)
-    var qualityOpen by remember { mutableStateOf(false) }
     var versions: List<LiveChannel>? by remember { mutableStateOf(null) }
     var versionsFailed by remember { mutableStateOf(false) }
     // Channels watched with "Fewer stalls" (see ReserveHold), remembered on this device.
     val stablePrefs = remember { context.getSharedPreferences("player", android.content.Context.MODE_PRIVATE) }
     var stableIds by remember { mutableStateOf(stablePrefs.getStringSet("fewer_stalls", emptySet()).orEmpty().toSet()) }
-    var holdSeconds: Long? by remember { mutableStateOf(null) }
     var zapped by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf("") }
     var notice: String? by remember { mutableStateOf(null) }
@@ -215,15 +222,15 @@ fun LivePlayerScreen(
     // restart meant for the old stream never lands on the new one.
     val recoveryJob = remember { arrayOfNulls<Job>(1) }
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
-    var tracksOpen by remember { mutableStateOf(false) }
-    var phase: Phase by remember { mutableStateOf(Phase.Resolving) }
+    var playbackState: LivePlaybackState by remember { mutableStateOf(LivePlaybackState.Resolving) }
     var buffering by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
     var overlayTick by remember { mutableIntStateOf(0) }
     var overlayVisible by remember { mutableStateOf(true) }
     var paused by remember { mutableStateOf(false) }
-    // Mini channel list: whether it is open, and the row Select would switch to (kept by the surface, not by focus).
-    var miniOpen by remember { mutableStateOf(false) }
+    // Mutually exclusive overlays (mini channel list, audio/subtitles, quality picker).
+    var overlay: PlayerOverlay by remember { mutableStateOf(PlayerOverlay.None) }
+    // The row Select would switch to in the mini channel list (kept by the surface, not by focus).
     var miniCursor by remember { mutableIntStateOf(startIndex) }
     // The playing channel's guide for the banner, tagged with its channel so a late answer for the previous one is not shown.
     var guideData: Pair<String, List<EpgProgramme>>? by remember { mutableStateOf(null) }
@@ -248,8 +255,18 @@ fun LivePlayerScreen(
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) { buffering = state == Player.STATE_BUFFERING }
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { paused = !playWhenReady }
+            override fun onPlaybackStateChanged(state: Int) {
+                buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY && playbackState is LivePlaybackState.Recovering) {
+                    playbackState = LivePlaybackState.Playing
+                }
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                paused = !playWhenReady
+                if (playWhenReady && playbackState is LivePlaybackState.HoldingReserve) {
+                    playbackState = LivePlaybackState.Playing
+                }
+            }
             override fun onTracksChanged(t: Tracks) { tracks = t }
             override fun onPlayerError(error: PlaybackException) {
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
@@ -258,13 +275,13 @@ fun LivePlayerScreen(
                 }
                 if (recovery.shouldRecover(error.errorCode)) {
                     // A momentary failure: rejoin the live edge without the viewer doing anything.
-                    notice = "Recovering…"
+                    playbackState = LivePlaybackState.Recovering
                     recoveryJob[0]?.cancel()
                     recoveryJob[0] = scope.launch { delay(PlaybackRecovery.RETRY_DELAY_MILLIS); player.seekToDefaultPosition(); player.prepare() }
                     return
                 }
                 val http = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-                phase = Phase.Failed(PlaybackMessages.forError(error.errorCode, http))
+                playbackState = LivePlaybackState.Failed(PlaybackMessages.forError(error.errorCode, http))
             }
         }
         player.addListener(listener)
@@ -278,7 +295,7 @@ fun LivePlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> player.pause()
-                Lifecycle.Event.ON_START -> if (phase is Phase.Playing) { player.seekToDefaultPosition(); player.prepare(); player.play() }
+                Lifecycle.Event.ON_START -> if (playbackState !is LivePlaybackState.Resolving && playbackState !is LivePlaybackState.Failed) { player.seekToDefaultPosition(); player.prepare(); player.play() }
                 else -> {}
             }
         }
@@ -289,35 +306,38 @@ fun LivePlayerScreen(
     // Resolve and start; runs again on every retry.
     LaunchedEffect(channel?.id, attempt) {
         recoveryJob[0]?.cancel(); recoveryJob[0] = null
-        if (channel == null) { phase = Phase.Failed("This channel is not available."); return@LaunchedEffect }
-        phase = Phase.Resolving
-        holdSeconds = null
+        if (channel == null) { playbackState = LivePlaybackState.Failed("This channel is not available."); return@LaunchedEffect }
+        playbackState = LivePlaybackState.Resolving
         recovery.reset()
         player.stop()
         // A resolution chosen for the previous stream does not carry over.
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_VIDEO).build()
         PlayerHooks.onChannel("${channel.number} ${channel.name}")
-        if (zapped) delay(350)   // a held key moves on before this runs (the effect restarts), so only the last channel resolves
+        if (zapped) { zapped = false; delay(350) }   // a held key moves on before this runs (the effect restarts), so only the last channel resolves
         when (val link = withContext(Dispatchers.IO) { playback.resolve(channel) }) {
-            is StreamLink.Failed -> phase = Phase.Failed(link.message)
+            is StreamLink.Failed -> playbackState = LivePlaybackState.Failed(link.message)
             is StreamLink.Ok -> {
                 player.setMediaItem(steadyLiveItem(link.url))
                 player.prepare()
                 val hold = channel.id in stableIds
                 player.playWhenReady = !hold
-                phase = Phase.Playing
                 if (hold) {
                     // Pressing Play starts at once; a change of channel cancels this with the effect.
                     val from = android.os.SystemClock.elapsedRealtime()
-                    while (!player.playWhenReady && phase is Phase.Playing) {
+                    playbackState = LivePlaybackState.HoldingReserve(ReserveHold.secondsLeft(player.totalBufferedDuration, 0L))
+                    while (!player.playWhenReady && playbackState is LivePlaybackState.HoldingReserve) {
                         val waited = android.os.SystemClock.elapsedRealtime() - from
                         if (ReserveHold.ready(player.totalBufferedDuration, waited)) {
                             PlayerHooks.onChannel("fewer stalls: started with ${player.totalBufferedDuration / 1000} s in hand after ${waited / 1000} s")
                             player.playWhenReady = true
-                        } else holdSeconds = ReserveHold.secondsLeft(player.totalBufferedDuration, waited)
+                        } else {
+                            playbackState = LivePlaybackState.HoldingReserve(ReserveHold.secondsLeft(player.totalBufferedDuration, waited))
+                        }
                         delay(500)
                     }
-                    holdSeconds = null
+                    if (playbackState is LivePlaybackState.HoldingReserve) playbackState = LivePlaybackState.Playing
+                } else {
+                    playbackState = LivePlaybackState.Playing
                 }
             }
         }
@@ -340,7 +360,7 @@ fun LivePlayerScreen(
 
     fun openQuality() {
         val c = channel ?: return
-        versions = null; versionsFailed = false; qualityOpen = true
+        versions = null; versionsFailed = false; overlay = PlayerOverlay.Quality
         if (findVersions == null) { versions = listOf(c); return }
         scope.launch {
             val found = withContext(Dispatchers.IO) { findVersions(c) }
@@ -375,8 +395,8 @@ fun LivePlayerScreen(
         }
     }
 
-    fun closeMini() { miniOpen = false }
-    fun openMini() { miniCursor = index; miniOpen = true }
+    fun closeMini() { overlay = PlayerOverlay.None }
+    fun openMini() { miniCursor = index; overlay = PlayerOverlay.MiniList }
 
     /** Moves the mini list's cursor one channel (fetching the next page at the end of what is loaded). */
     fun moveMini(forward: Boolean) {
@@ -400,18 +420,18 @@ fun LivePlayerScreen(
     LaunchedEffect(notice) { if (notice != null) { delay(2_500); notice = null } }
 
     // Focus: the surface while playing (so keys reach it), the retry button on an error.
-    LaunchedEffect(phase is Phase.Failed) {
+    LaunchedEffect(playbackState is LivePlaybackState.Failed) {
         withFrameNanos { }
-        memory.tryFocus(if (phase is Phase.Failed) PLAYER_RETRY_ID else PLAYER_SURFACE_ID)
+        memory.tryFocus(if (playbackState is LivePlaybackState.Failed) PLAYER_RETRY_ID else PLAYER_SURFACE_ID)
     }
 
-    // Back closes the drawer first and hands focus back to the player.
-    fun closeTracks() { tracksOpen = false; scope.launch { withFrameNanos { }; memory.tryFocus(PLAYER_SURFACE_ID) } }
-    BackHandler(enabled = tracksOpen) { closeTracks() }
-    fun closeQuality() { qualityOpen = false; scope.launch { withFrameNanos { }; memory.tryFocus(PLAYER_SURFACE_ID) } }
-    BackHandler(enabled = qualityOpen) { closeQuality() }
-    // Back closes the mini list first, too, before it can leave the screen.
-    BackHandler(enabled = miniOpen && !tracksOpen) { closeMini() }
+    // Back closes any open overlay first (handing focus back to the player for the drawers) before leaving the screen.
+    fun closeOverlay() {
+        val wasDrawer = overlay is PlayerOverlay.Tracks || overlay is PlayerOverlay.Quality
+        overlay = PlayerOverlay.None
+        if (wasDrawer) scope.launch { withFrameNanos { }; memory.tryFocus(PLAYER_SURFACE_ID) }
+    }
+    BackHandler(enabled = overlay != PlayerOverlay.None) { closeOverlay() }
 
     val requester = remember { memory.requesterFor(PLAYER_SURFACE_ID) }
     DisposableEffect(Unit) { onDispose { memory.release(PLAYER_SURFACE_ID) } }
@@ -424,31 +444,39 @@ fun LivePlayerScreen(
             .onFocusChanged { if (it.isFocused) memory.focusedId = PLAYER_SURFACE_ID }
             .focusable()
             .onKeyEvent { e ->
-                // While the drawer is open it owns the keys. Back closes it here (on key release, consuming both events)
-                // so it works wherever focus is; the system Back handler below stays as a fallback.
-                if (qualityOpen && e.key == Key.Back) { if (e.type == KeyEventType.KeyUp) closeQuality(); return@onKeyEvent true }
-                if (tracksOpen && e.key == Key.Back) { if (e.type == KeyEventType.KeyUp) closeTracks(); return@onKeyEvent true }
-                // The mini channel list owns the arrow and Select keys while it is open: the player keeps playing and nothing zaps.
-                // Only the media keys (play, pause, rewind, skip) still reach the player.
-                if (miniOpen && !tracksOpen && !isMediaKey(e.key)) {
-                    if (e.key == Key.Back) { if (e.type == KeyEventType.KeyUp) closeMini(); return@onKeyEvent true }
-                    if (e.type != KeyEventType.KeyDown) return@onKeyEvent isMiniKey(e.key)
-                    overlayTick++
-                    when (e.key) {
-                        Key.DirectionUp -> moveMini(forward = false)
-                        Key.DirectionDown -> moveMini(forward = true)
-                        Key.DirectionRight -> closeMini()
-                        Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> selectMini()
-                        else -> {}
+                // While a drawer is open it owns the keys. Back closes it here (on key release, consuming both events)
+                // so it works wherever focus is; the system Back handler above stays as a fallback.
+                when (overlay) {
+                    PlayerOverlay.Quality, PlayerOverlay.Tracks -> {
+                        if (e.key == Key.Back) { if (e.type == KeyEventType.KeyUp) closeOverlay(); return@onKeyEvent true }
+                        return@onKeyEvent false
                     }
-                    return@onKeyEvent isMiniKey(e.key)
+                    PlayerOverlay.MiniList -> {
+                        // The mini channel list owns the arrow and Select keys while it is open: the player keeps playing and nothing zaps.
+                        // Only the media keys (play, pause, rewind, skip) still reach the player.
+                        if (!isMediaKey(e.key)) {
+                            if (e.key == Key.Back) { if (e.type == KeyEventType.KeyUp) closeMini(); return@onKeyEvent true }
+                            if (e.type != KeyEventType.KeyDown) return@onKeyEvent isMiniKey(e.key)
+                            overlayTick++
+                            when (e.key) {
+                                Key.DirectionUp -> moveMini(forward = false)
+                                Key.DirectionDown -> moveMini(forward = true)
+                                Key.DirectionRight -> closeMini()
+                                Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> selectMini()
+                                else -> {}
+                            }
+                            return@onKeyEvent isMiniKey(e.key)
+                        }
+                        if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    }
+                    PlayerOverlay.None -> {
+                        if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    }
                 }
-                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
-                if (tracksOpen || qualityOpen) return@onKeyEvent false
                 overlayTick++
                 val digit = digitOf(e.key)
                 when {
-                    e.key == Key.Menu || e.key == Key.Captions || e.key == Key.L -> { tracksOpen = true; true }
+                    e.key == Key.Menu || e.key == Key.Captions || e.key == Key.L -> { overlay = PlayerOverlay.Tracks; true }
                     digit != null -> { if (typed.length < 5) typed += digit; true }
                     e.key == Key.DirectionUp || e.key == Key.ChannelUp || e.key == Key.RightBracket -> { zap(forward = true); true }
                     e.key == Key.DirectionDown || e.key == Key.ChannelDown || e.key == Key.LeftBracket -> { zap(forward = false); true }
@@ -478,23 +506,28 @@ fun LivePlayerScreen(
                     this.player = player
                 }
             },
-            // Keep the screen on only while a stream plays or is starting: when paused or failed, the Fire TV's screensaver may
-            // start as usual, so a forgotten pause cannot keep the TV lit all night.
-            update = { view -> view.keepScreenOn = phase !is Phase.Failed && (!paused || holdSeconds != null) },
+            // Keep the screen on only while a stream plays or is starting (or holding a reserve): when paused or failed,
+            // the Fire TV's screensaver may start as usual, so a forgotten pause cannot keep the TV lit all night.
+            update = { view ->
+                view.keepScreenOn = playbackState is LivePlaybackState.HoldingReserve ||
+                    (playbackState !is LivePlaybackState.Failed && !paused)
+            },
         )
 
         // Top left: the key hints, and under them where playback is relative to live (shown while paused, or for a moment after any key).
-        if ((overlayVisible || paused) && channel != null && !tracksOpen && !miniOpen && !qualityOpen) {
+        if ((overlayVisible || paused) && channel != null && overlay == PlayerOverlay.None) {
             Column(Modifier.align(Alignment.TopStart).padding(Spacing.SafeHorizontal, Spacing.SafeVertical)) {
                 if (overlayVisible) Text(
                     "Left: channels  ·  Right: quality & stalls  ·  Up / Down: change channel  ·  Menu: audio & subtitles", style = Tokens.Body, color = Tokens.TextSecondary,
                     modifier = Modifier.background(Tokens.BgCanvas.copy(alpha = 0.7f)).padding(Spacing.S1),
                 )
-                if (phase is Phase.Playing) {
+                val isHolding = playbackState is LivePlaybackState.HoldingReserve
+                if (playbackState is LivePlaybackState.Playing || isHolding || playbackState is LivePlaybackState.Recovering) {
                     val label = LiveShift.label(behindLive, windowMillis = player.duration.takeIf { player.isCurrentMediaItemLive && it != androidx.media3.common.C.TIME_UNSET && it > 0 })
-                    val text = (if (paused && holdSeconds == null) "Paused" else "") + (if (paused && holdSeconds == null && label.isNotEmpty()) " · " else "") + label
+                    val showPaused = paused && !isHolding
+                    val text = (if (showPaused) "Paused" else "") + (if (showPaused && label.isNotEmpty()) " · " else "") + label
                     if (text.isNotEmpty()) Text(
-                        text, style = Tokens.BodyLarge, color = if ((paused && holdSeconds == null) || label.startsWith("-")) Tokens.StatusWarning else Tokens.StatusSuccess,
+                        text, style = Tokens.BodyLarge, color = if (showPaused || label.startsWith("-")) Tokens.StatusWarning else Tokens.StatusSuccess,
                         modifier = Modifier.padding(top = Spacing.S1).background(Tokens.BgCanvas.copy(alpha = 0.7f)).padding(Spacing.S1),
                     )
                 }
@@ -502,18 +535,11 @@ fun LivePlayerScreen(
         }
 
         // Bottom: the info banner. Missing guide data degrades to number and name.
-        val showBanner = overlayVisible && channel != null && !tracksOpen && !miniOpen && !qualityOpen
-        if (showBanner && channel != null) {
+        val showBanner = overlayVisible && channel != null && overlay == PlayerOverlay.None
+        if (showBanner) {
             LiveInfoBanner(
                 channel, guideData?.takeIf { it.first == channel.id }?.second, nowSec,
                 Modifier.align(Alignment.BottomCenter).padding(Spacing.SafeHorizontal, Spacing.SafeVertical),
-            )
-        }
-
-        if (miniOpen) {
-            MiniChannelList(
-                channels.items, miniCursor, index, MiniListWindow.range(channels.items.size, miniCursor),
-                Modifier.align(Alignment.CenterStart).padding(start = Spacing.SafeHorizontal),
             )
         }
 
@@ -528,15 +554,17 @@ fun LivePlayerScreen(
             )
         }
 
-        when (val p = phase) {
-            Phase.Resolving -> StatusText(notice ?: "Starting channel…", lifted = showBanner)
-            Phase.Playing -> if (holdSeconds != null) StatusText("Building a reserve: starting in about $holdSeconds s. Press Play to start now.", lifted = showBanner) else if (notice != null) StatusText(notice!!, lifted = showBanner) else if (buffering) StatusText("Buffering…", lifted = showBanner)
-            is Phase.Failed -> Column(
+        when (val state = playbackState) {
+            LivePlaybackState.Resolving -> StatusText(notice ?: "Starting channel…", lifted = showBanner)
+            is LivePlaybackState.HoldingReserve -> StatusText("Building a reserve: starting in about ${state.secondsLeft} s. Press Play to start now.", lifted = showBanner)
+            LivePlaybackState.Recovering -> StatusText(notice ?: "Recovering…", lifted = showBanner)
+            LivePlaybackState.Playing -> if (notice != null) StatusText(notice!!, lifted = showBanner) else if (buffering) StatusText("Buffering…", lifted = showBanner)
+            is LivePlaybackState.Failed -> Column(
                 Modifier.align(Alignment.Center).background(Tokens.BgCanvas.copy(alpha = 0.85f)).padding(Spacing.S3),
                 verticalArrangement = Arrangement.spacedBy(Spacing.S2),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(p.message, style = Tokens.BodyLarge, color = Tokens.StatusError)
+                Text(state.message, style = Tokens.BodyLarge, color = Tokens.StatusError)
                 OsFocusable(id = PLAYER_RETRY_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = { attempt++ }) { _ ->
                     Text("Select to try again", style = Tokens.BodyLarge, color = Tokens.TextPrimary,
                         modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
@@ -545,23 +573,27 @@ fun LivePlayerScreen(
             }
         }
 
-        if (qualityOpen && channel != null) {
-            QualityPicker(
-                player, tracks, channel, versions, versionsFailed, memory,
-                fewerStalls = channel.id in stableIds,
-                onFewerStalls = { on ->
-                    stableIds = if (on) stableIds + channel.id else stableIds - channel.id
-                    stablePrefs.edit().putStringSet("fewer_stalls", stableIds).apply()
-                    attempt++   // restart the channel so the choice takes effect now
-                },
-                onChannel = { zapped = true; version = it; overlayTick++ }, onClose = ::closeQuality,
+        when (overlay) {
+            PlayerOverlay.None -> {}
+            PlayerOverlay.MiniList -> MiniChannelList(
+                channels.items, miniCursor, index, MiniListWindow.range(channels.items.size, miniCursor),
+                Modifier.align(Alignment.CenterStart).padding(start = Spacing.SafeHorizontal),
             )
-        }
-
-        if (tracksOpen) {
-            LanguageSubtitlesOverlay(
+            PlayerOverlay.Quality -> if (channel != null) {
+                QualityPicker(
+                    player, tracks, channel, versions, versionsFailed, memory,
+                    fewerStalls = channel.id in stableIds,
+                    onFewerStalls = { on ->
+                        stableIds = if (on) stableIds + channel.id else stableIds - channel.id
+                        stablePrefs.edit().putStringSet("fewer_stalls", stableIds).apply()
+                        attempt++   // restart the channel so the choice takes effect now
+                    },
+                    onChannel = { zapped = true; version = it; overlayTick++ }, onClose = ::closeOverlay,
+                )
+            }
+            PlayerOverlay.Tracks -> LanguageSubtitlesOverlay(
                 audio = audioChoices(player, tracks), subtitles = subtitleChoices(player, tracks), memory = memory,
-                onDone = ::closeTracks,
+                onDone = ::closeOverlay,
             )
         }
     }

@@ -196,7 +196,7 @@ class ProfileRepository(private val db: OpenStreamDb, private val nowMillis: () 
     // ---- pinned categories (the "new in ..." rows on Home) ----
 
     suspend fun pinCategory(profileId: Long, kind: String, categoryId: String, title: String) {
-        val position = db.pinned().list(profileId, kind).size
+        val position = io.github.ravindren_sm.openstream.data.HomeRowPlan.nextPosition(db.pinned().list(profileId, kind))
         db.pinned().put(PinnedCategoryEntity(profileId, kind, categoryId, title, position))
     }
 
