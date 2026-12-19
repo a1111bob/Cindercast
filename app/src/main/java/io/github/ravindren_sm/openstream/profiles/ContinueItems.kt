@@ -18,6 +18,7 @@ data class ContinueTile(
     val timeLeft: String?,
     val positionMs: Long,
     val completed: Boolean = false,
+    val isUpNext: Boolean = false,
 ) {
     /** The title this tile stands for (a show's episodes share one). */
     val titleKey: String get() = ContinueItems.titleKey(kind, titleId)

@@ -5,6 +5,7 @@ enum class Route(val path: String, val label: String, val isTab: Boolean = false
     HOME("/home", "Home", isTab = true),
     LIVE_TV("/live-tv", "Live TV", isTab = true),
     LIVE_PLAYER("/live-tv/player", "Live player"),
+    MULTI_VIEW("/live-tv/multi-view", "Multi-view"),
     TV_GUIDE("/tv-guide", "TV Guide", isTab = true),
     SPORTS("/sports", "Sports", isTab = true),
     MOVIES("/movies", "Movies", isTab = true),
@@ -26,6 +27,26 @@ enum class Route(val path: String, val label: String, val isTab: Boolean = false
 
 /** Focus ID of a top-bar tab. */
 fun tabFocusId(route: Route) = "nav-${route.name.lowercase()}"
+
+/**
+ * Route access policy for Kids profiles: Live TV, Live player, Multi-view, TV Guide, Sports, and Saved
+ * are blocked while Search remains visible and usable (with allowlisted results).
+ */
+object KidsRoutes {
+    val BLOCKED: Set<Route> = setOf(
+        Route.LIVE_TV,
+        Route.LIVE_PLAYER,
+        Route.MULTI_VIEW,
+        Route.TV_GUIDE,
+        Route.SPORTS,
+        Route.SAVED,
+    )
+
+    fun isAllowed(route: Route, isKids: Boolean): Boolean = !isKids || route !in BLOCKED
+
+    fun tabs(isKids: Boolean): List<Route> =
+        if (isKids) Route.TABS.filter { it !in BLOCKED } else Route.TABS
+}
 
 /** One screen on the stack. [savedFocusId] is the element focused when the user left it. */
 data class RouteEntry(

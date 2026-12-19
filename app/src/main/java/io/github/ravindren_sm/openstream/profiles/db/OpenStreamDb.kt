@@ -17,8 +17,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProfileEntity::class, HouseholdEntity::class, FavoriteEntity::class, HistoryEntity::class,
         PinnedCategoryEntity::class, KidsAllowedCategoryEntity::class, RecentSearchEntity::class,
         CatalogTitleEntity::class, IndexProgressEntity::class, ViewingStatEntity::class, TitleTagEntity::class,
+        SportsReminderEntity::class, HiddenCategoryEntity::class, CustomChannelGroupEntity::class,
+        CustomChannelGroupMemberEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class OpenStreamDb : RoomDatabase() {
@@ -32,6 +34,9 @@ abstract class OpenStreamDb : RoomDatabase() {
     abstract fun catalogIndex(): CatalogIndexDao
     abstract fun viewingStats(): ViewingStatDao
     abstract fun titleTags(): TitleTagDao
+    abstract fun reminders(): ReminderDao
+    abstract fun hiddenCategories(): HiddenCategoryDao
+    abstract fun customGroups(): CustomGroupDao
 
     companion object {
         @Volatile private var instance: OpenStreamDb? = null
@@ -97,9 +102,23 @@ abstract class OpenStreamDb : RoomDatabase() {
             }
         }
 
+        /** Version 9: sports reminders, per-profile hidden portal categories, and custom channel groups. */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `sports_reminders` (`profileId` INTEGER NOT NULL, `reminderId` TEXT NOT NULL, `channelId` TEXT NOT NULL, `channelNumber` TEXT NOT NULL, `channelName` TEXT NOT NULL, `channelCmd` TEXT, `programmeName` TEXT NOT NULL, `startSec` INTEGER NOT NULL, `stopSec` INTEGER NOT NULL, `leadMinutes` INTEGER NOT NULL, `triggered` INTEGER NOT NULL, `dismissed` INTEGER NOT NULL, PRIMARY KEY(`profileId`, `reminderId`), FOREIGN KEY(`profileId`) REFERENCES `profiles`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sports_reminders_profileId` ON `sports_reminders` (`profileId`)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `hidden_categories` (`profileId` INTEGER NOT NULL, `kind` TEXT NOT NULL, `categoryId` TEXT NOT NULL, `title` TEXT NOT NULL, PRIMARY KEY(`profileId`, `kind`, `categoryId`), FOREIGN KEY(`profileId`) REFERENCES `profiles`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_hidden_categories_profileId` ON `hidden_categories` (`profileId`)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `custom_channel_groups` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `profileId` INTEGER NOT NULL, `name` TEXT NOT NULL, `position` INTEGER NOT NULL, FOREIGN KEY(`profileId`) REFERENCES `profiles`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_custom_channel_groups_profileId` ON `custom_channel_groups` (`profileId`)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `custom_channel_group_members` (`groupId` INTEGER NOT NULL, `channelId` TEXT NOT NULL, `channelNumber` TEXT NOT NULL, `channelName` TEXT NOT NULL, `playCmd` TEXT, `logo` TEXT, `position` INTEGER NOT NULL, PRIMARY KEY(`groupId`, `channelId`), FOREIGN KEY(`groupId`) REFERENCES `custom_channel_groups`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_custom_channel_group_members_groupId` ON `custom_channel_group_members` (`groupId`)")
+            }
+        }
+
         fun get(context: Context): OpenStreamDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, OpenStreamDb::class.java, "openstream.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build().also { instance = it }
         }
 
         /** An in-memory database for tests. */

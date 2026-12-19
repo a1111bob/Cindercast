@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,11 +41,14 @@ import io.github.ravindren_sm.openstream.data.PinnedRow
 import io.github.ravindren_sm.openstream.data.PosterUrl
 import io.github.ravindren_sm.openstream.nav.Route
 import io.github.ravindren_sm.openstream.profiles.ContinueTile
+import io.github.ravindren_sm.openstream.profiles.db.CustomChannelGroupEntity
+import io.github.ravindren_sm.openstream.provider.LiveChannel
 import io.github.ravindren_sm.openstream.provider.PortalText
 import io.github.ravindren_sm.openstream.ui.components.FocusVariant
 import io.github.ravindren_sm.openstream.ui.components.OsFocusable
 import io.github.ravindren_sm.openstream.ui.components.Poster
 import io.github.ravindren_sm.openstream.ui.focus.FocusMemory
+import io.github.ravindren_sm.openstream.ui.theme.Radii
 import io.github.ravindren_sm.openstream.ui.theme.Spacing
 import io.github.ravindren_sm.openstream.ui.theme.Tokens
 import kotlinx.coroutines.delay
@@ -56,19 +59,24 @@ fun recentFocusId(index: Int) = "home-rw-$index"
 fun doorFocusId(index: Int) = "home-door-$index"
 fun homeSavedFocusId(index: Int) = "home-saved-$index"
 fun homePinFocusId(row: Int, index: Int) = "home-pin-$row-$index"
+fun homeCustomGroupFocusId(row: Int, index: Int) = "home-cg-$row-$index"
 private fun menuFocusId(index: Int) = "home-menu-$index"
 
-/** The four doors every profile has. Search has no screen yet, so it opens the placeholder like the tab does. */
+/** A user-created custom channel group pinned to Home. */
+data class PinnedCustomGroupRow(
+    val group: CustomChannelGroupEntity,
+    val channels: List<LiveChannel>,
+)
+
+/** The four doors every profile has. */
 private val DOORS = listOf(Route.LIVE_TV to "Live TV", Route.MOVIES to "Movies", Route.SHOWS to "Shows", Route.SEARCH to "Search")
 
 /** What the options menu can do to a tile. */
 enum class TileAction { REMOVE, TOGGLE_WATCHED }
 
 /**
- * Home: "Continue watching" first (started and not finished, with progress and time left), then "Recently watched"
- * (finished titles), then the doors into the app. With nothing watched yet the doors are the whole page, with a short
- * invitation. The Menu key on a tile opens its options (remove, mark watched or not watched). [continueTiles] is null
- * while the history is still being read.
+ * Home: "Continue watching" first (started and not finished, plus cross-season "Up next" cards), then "Recently watched"
+ * (finished titles), favorite channels, pinned rows, pinned custom channel groups, saved searches, and the doors into the app.
  */
 @Composable
 fun HomeScreen(
@@ -80,7 +88,7 @@ fun HomeScreen(
     onRemoveFavoriteChannel: (io.github.ravindren_sm.openstream.profiles.db.FavoriteEntity) -> Unit = {},
     pinnedRows: List<PinnedRow>,
     onOpenPinnedTitle: (io.github.ravindren_sm.openstream.provider.VodItem) -> Unit,
-    onOpenPinnedChannel: (rowIndex: Int, channels: List<io.github.ravindren_sm.openstream.provider.LiveChannel>, index: Int) -> Unit,
+    onOpenPinnedChannel: (rowIndex: Int, channels: List<LiveChannel>, index: Int) -> Unit,
     portalUrl: String,
     memory: FocusMemory,
     onResume: (ContinueTile) -> Unit,
@@ -91,12 +99,15 @@ fun HomeScreen(
     /** False for a Kids profile: no Live TV door. */
     liveAllowed: Boolean = true,
     onTileAction: (ContinueTile, TileAction) -> Unit,
+    pinnedCustomGroups: List<PinnedCustomGroupRow> = emptyList(),
+    onOpenCustomGroupChannel: (rowIndex: Int, channels: List<LiveChannel>, index: Int) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     var menuTile: ContinueTile? by remember { mutableStateOf(null) }
     var menuFocusIdBefore by remember { mutableStateOf<String?>(null) }
     var refocus by remember { mutableStateOf<List<String>?>(null) }
-    val empty = continueTiles.isNullOrEmpty() && recentTiles.isEmpty() && favoriteChannels.isEmpty() && pinnedRows.isEmpty() && savedSearches.isEmpty()
+    val empty = continueTiles.isNullOrEmpty() && recentTiles.isEmpty() && favoriteChannels.isEmpty() &&
+        pinnedRows.isEmpty() && pinnedCustomGroups.isEmpty() && savedSearches.isEmpty()
 
     // After the menu closes, put focus back where the viewer was (the tile may be gone: fall back to a door).
     LaunchedEffect(refocus) {
@@ -151,6 +162,26 @@ fun HomeScreen(
                     }
                 }
             }
+            pinnedCustomGroups.forEachIndexed { r, cgRow ->
+                if (cgRow.channels.isNotEmpty()) {
+                    Text(cgRow.group.name, style = Tokens.TitleMedium, color = Tokens.TextPrimary)
+                    LazyRow(
+                        modifier = Modifier.keepHorizontalFocus(memory, homeCustomGroupFocusId(r, 0)),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.S3),
+                        contentPadding = Spacing.CardRow,
+                    ) {
+                        itemsIndexed(cgRow.channels, key = { _, c -> "${cgRow.group.id}:${c.id}" }) { i, c ->
+                            ChannelCard(
+                                homeCustomGroupFocusId(r, i),
+                                c.number,
+                                c.name,
+                                memory,
+                                { onOpenCustomGroupChannel(r, cgRow.channels, i) },
+                            )
+                        }
+                    }
+                }
+            }
             pinnedRows.forEachIndexed { r, row ->
                 val live = row.pin.kind == PinKinds.LIVE
                 Text(if (live) "Live · ${PortalText.decodeEntities(row.pin.title)}" else "New in ${PortalText.decodeEntities(row.pin.title)}", style = Tokens.TitleMedium, color = Tokens.TextPrimary)
@@ -195,7 +226,7 @@ fun HomeScreen(
                     }
                 }
             }
-            if (pinnedRows.isEmpty()) Text("Tip: press Menu on a category in Movies or Shows, or a group in Live TV, to show it here (a tick marks pinned ones).", style = Tokens.Body, color = Tokens.TextSecondary)
+            if (pinnedRows.isEmpty() && pinnedCustomGroups.isEmpty()) Text("Tip: press Menu on a category in Movies or Shows, or a group in Live TV, to show it here (a tick marks pinned ones).", style = Tokens.Body, color = Tokens.TextSecondary)
             val titles = !continueTiles.isNullOrEmpty() || recentTiles.isNotEmpty()
             val hint = when {
                 titles && favoriteChannels.isNotEmpty() -> "Press Menu on a title for options, or on a favorite channel to remove it"
@@ -226,6 +257,19 @@ private fun TileRow(
                 Column(Modifier.background(Tokens.Surface1)) {
                     Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
                         Poster(PosterUrl.resolve(tile.posterUri, portalUrl), Modifier.fillMaxSize(), targetWidthPx = 300)
+                        if (tile.isUpNext) {
+                            Text(
+                                "Up next",
+                                style = Tokens.Body,
+                                color = Tokens.AccentPrimary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(Spacing.S1)
+                                    .background(Tokens.BgCanvas.copy(alpha = 0.85f), RoundedCornerShape(Radii.Sm))
+                                    .padding(horizontal = Spacing.S1, vertical = 2.dp),
+                            )
+                        }
                         // Progress along the bottom edge of the poster.
                         Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(6.dp).background(Tokens.SurfaceEmpty)) {
                             Box(Modifier.fillMaxHeight().fillMaxWidth(tile.progress).background(if (tile.completed) Tokens.StatusSuccess else Tokens.AccentPrimary))

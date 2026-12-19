@@ -1,13 +1,17 @@
 package io.github.ravindren_sm.openstream.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,8 +23,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import io.github.ravindren_sm.openstream.data.CompanionMode
+import io.github.ravindren_sm.openstream.data.CompanionServer
+import io.github.ravindren_sm.openstream.data.CompanionStatus
 import io.github.ravindren_sm.openstream.data.ConnectionTester
 import io.github.ravindren_sm.openstream.data.SettingsStore
 import io.github.ravindren_sm.openstream.data.TestResult
@@ -33,6 +43,7 @@ import io.github.ravindren_sm.openstream.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 private enum class SetupStep { WELCOME, PORTAL }
 
@@ -55,6 +66,9 @@ fun SetupScreen(
     onSaved: (PortalSettings) -> Unit,
     onSkip: () -> Unit,
     modifier: Modifier = Modifier,
+    companionPort: Int = CompanionServer.DEFAULT_PORT,
+    verifyPortal: suspend (PortalSettings) -> TestResult = { ConnectionTester.run(it) },
+    onCompanionServerChange: ((CompanionServer?) -> Unit)? = null,
 ) {
     var step by remember { mutableStateOf(SetupStep.WELCOME) }
     var url by remember { mutableStateOf("") }
@@ -62,8 +76,65 @@ fun SetupScreen(
     var showProblems by remember { mutableStateOf(false) }
     var test by remember { mutableStateOf<TestResult>(TestResult.Idle) }
     var saveError by remember { mutableStateOf<String?>(null) }
+    var companionServer by remember { mutableStateOf<CompanionServer?>(null) }
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val validation = PortalSettings.validate(url, mac)
+
+    DisposableEffect(step, lifecycleOwner, companionPort) {
+        if (step != SetupStep.PORTAL) {
+            companionServer = null
+            onCompanionServerChange?.invoke(null)
+            return@DisposableEffect onDispose {}
+        }
+        var submitted = false
+        lateinit var server: CompanionServer
+        server = CompanionServer(
+            mode = CompanionMode.PORTAL,
+            port = companionPort,
+            verifyPortal = verifyPortal,
+            onPortalAccepted = { settings, result ->
+                try {
+                    store.save(settings)
+                    submitted = true
+                    scope.launch(Dispatchers.Main) {
+                        url = settings.portalUrl
+                        mac = settings.mac
+                        showProblems = false
+                        saveError = null
+                        test = result
+                        server.stop()
+                        onSaved(settings)
+                    }
+                    Result.success(Unit)
+                } catch (e: IOException) {
+                    scope.launch(Dispatchers.Main) {
+                        saveError = "Could not save the settings on this device."
+                    }
+                    Result.failure(e)
+                }
+            },
+        )
+        companionServer = server
+        onCompanionServerChange?.invoke(server)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            server.start()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> if (!submitted) server.start()
+                Lifecycle.Event.ON_STOP -> server.stop()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            server.stop()
+            if (companionServer === server) companionServer = null
+            onCompanionServerChange?.invoke(null)
+        }
+    }
 
     BackHandler(enabled = step == SetupStep.PORTAL) {
         // A Back that just closed the keyboard must not also leave this step (see FocusMemory).
@@ -102,7 +173,31 @@ fun SetupScreen(
                 OsButton("setup-skip", memory, "Skip for now", onSelect = onSkip)
             }
         } else {
-            Column(Modifier.widthIn(max = 1100.dp), verticalArrangement = Arrangement.spacedBy(Spacing.S3)) {
+            Column(Modifier.widthIn(max = 1100.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Spacing.S3)) {
+                when (val cs = companionServer?.status) {
+                    is CompanionStatus.Running -> Column(
+                        Modifier.background(Tokens.Surface1).padding(Spacing.S2),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "Enter from your phone: open ${cs.displayUrl} in your phone browser",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Tokens.AccentPrimary,
+                        )
+                        Text(
+                            "Pairing code: ${cs.pairingCode} · Values are verified and sealed directly on this TV.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Tokens.TextPrimary,
+                        )
+                    }
+                    is CompanionStatus.PortBusy -> Text(
+                        cs.message,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Tokens.StatusWarning,
+                    )
+                    else -> Unit
+                }
+
                 val problems = (validation as? PortalSettings.Result.Invalid)?.problems.orEmpty()
                 fun problemFor(vararg kinds: PortalSettings.Problem) =
                     if (showProblems) problems.firstOrNull { it in kinds }?.message else null
@@ -135,12 +230,12 @@ fun SetupScreen(
                         showProblems = true
                         val valid = validation as? PortalSettings.Result.Valid ?: return@OsButton
                         test = TestResult.Testing
-                        scope.launch { test = withContext(Dispatchers.IO) { ConnectionTester.run(valid.settings) } }
+                        scope.launch { test = withContext(Dispatchers.IO) { verifyPortal(valid.settings) } }
                     })
                     OsButton("setup-save", memory, "Save and continue", enabled = test is TestResult.Success, onSelect = {
                         val valid = validation as? PortalSettings.Result.Valid ?: return@OsButton
-                        try { store.save(valid.settings); onSaved(valid.settings) }
-                        catch (_: java.io.IOException) { saveError = "Could not save the settings on this device." }
+                        try { store.save(valid.settings); companionServer?.stop(); onSaved(valid.settings) }
+                        catch (_: IOException) { saveError = "Could not save the settings on this device." }
                     })
                     OsButton("setup-back", memory, "Back", onSelect = { step = SetupStep.WELCOME; test = TestResult.Idle })
                 }

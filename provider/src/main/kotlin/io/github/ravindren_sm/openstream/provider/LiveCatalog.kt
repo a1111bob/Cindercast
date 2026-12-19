@@ -26,6 +26,8 @@ class LiveChannel(
      * bare file name; null when absent. Resolved against the portal address by the app. Never part of toString.
      */
     val logo: String? = null,
+    val tvArchive: Boolean = false,
+    val tvArchiveDurationHours: Int = 0,
 ) {
     override fun toString() = "LiveChannel(id=$id, number=$number, name=$name)"
 }
@@ -47,6 +49,7 @@ class LiveChannelPage(
 object LiveCatalogParser {
     private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
     private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+    private fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.contentOrNull?.lowercase() in setOf("1", "true")
 
     /** Genres from the "js" array of get_genres. Entries without an id are dropped. */
     fun genres(js: JsonElement?): List<LiveGenre> =
@@ -66,6 +69,8 @@ object LiveCatalogParser {
             name = c.str("name")?.trim()?.takeIf { it.isNotEmpty() } ?: "?",
             cmd = c.str("cmd")?.takeIf { it.isNotBlank() },
             logo = c.str("logo")?.trim()?.takeIf { it.isNotEmpty() },
+            tvArchive = c.flag("tv_archive"),
+            tvArchiveDurationHours = (c.int("tv_archive_duration") ?: 0).coerceAtLeast(0),
         )
     }
 

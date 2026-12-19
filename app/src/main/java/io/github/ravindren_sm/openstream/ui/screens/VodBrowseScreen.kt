@@ -36,6 +36,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import io.github.ravindren_sm.openstream.data.CatalogResult
@@ -49,7 +50,6 @@ import io.github.ravindren_sm.openstream.data.IndexedTitles
 import io.github.ravindren_sm.openstream.data.PagedTitles
 import io.github.ravindren_sm.openstream.ui.components.Choice
 import io.github.ravindren_sm.openstream.ui.components.ChoicePicker
-import androidx.compose.runtime.mutableIntStateOf
 import io.github.ravindren_sm.openstream.data.PosterUrl
 import io.github.ravindren_sm.openstream.data.VodCatalog
 import io.github.ravindren_sm.openstream.data.VodCategory
@@ -72,10 +72,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Browsing state for one VOD tab (Movies or Shows), held by the shell so opening a title and coming back
- * keeps the categories, the loaded pages and both scroll positions.
- */
 /** What was chosen for one category (sort, genre, earliest year, language), kept between visits. Plain text in preferences. */
 class BrowseViewStore(private val prefs: android.content.SharedPreferences) {
     class View(val sort: BrowseSort, val genre: String?, val yearFrom: Int?, val language: String?)
@@ -111,13 +107,11 @@ class VodBrowseState(private val catalog: VodCatalog, val kind: VodKind) {
     var titles: PagedTitles by mutableStateOf(PagedTitles { CatalogResult.Failed(LiveCatalog.NOT_CONNECTED) })
         private set
 
-    /** The order and rating floor in force for this view. The rating floor starts from the profile's default (Settings). */
     var sort: BrowseSort by mutableStateOf(BrowseSort.NEWEST)
         private set
     var minRating: Double? by mutableStateOf(null)
         private set
     var hideUnrated: Boolean = false
-    /** A genre and an earliest year chosen for this view (read from the on-device copy; they need it). */
     var genre: String? by mutableStateOf(null)
         private set
     var yearFrom: Int? by mutableStateOf(null)
@@ -125,33 +119,43 @@ class VodBrowseState(private val catalog: VodCatalog, val kind: VodKind) {
     var language: String? by mutableStateOf(null)
         private set
     private val viewFilter: Boolean get() = genre != null || yearFrom != null || language != null
-    /** Set by the shell: remembers the sort and filters of each category. */
     var viewStore: BrowseViewStore? = null
     private fun remember() { categories.getOrNull(selected)?.let { viewStore?.put(kind, it.id, BrowseViewStore.View(sort, genre, yearFrom, language)) } }
 
-    /** Set by the shell: the on-device copy of the catalog, and which categories it holds completely. */
     var indexed: IndexedTitles? = null
-    /** Adds the optional online tags to each page read from the portal. */
     var enricher: ((List<VodItem>) -> List<VodItem>)? = null
     var ready: (String) -> Boolean = { false }
-    /** The list on screen is read from the device (sorted and filtered there), not from the portal. */
     var usingIndex: Boolean by mutableStateOf(false)
         private set
-    /** A sort was chosen that needs the on-device copy of this category, which is not there yet. */
     var sortUnavailable: Boolean by mutableStateOf(false)
         private set
 
     val categoryListState = LazyListState()
     val gridState = LazyGridState()
 
-    /** Loads the categories and selects the first. Blocking: call off the main thread. */
-    fun loadCategories() {
+    private var hiddenCategoryIds: Set<String> = emptySet()
+
+    /** Loads the categories and selects the first non-hidden one. Blocking: call off the main thread. */
+    fun loadCategories(hiddenIds: Set<String> = hiddenCategoryIds) {
+        hiddenCategoryIds = hiddenIds
         when (val r = catalog.categories(kind)) {
             is CatalogResult.Ok -> {
-                categoriesState = CategoriesState.Loaded(r.value, visible(r.value))
-                select(0, resetScroll = false)
+                val vis = visible(r.value)
+                categoriesState = CategoriesState.Loaded(r.value, vis)
+                val firstVisibleIdx = vis.indexOfFirst { it.id !in hiddenIds }.coerceAtLeast(0)
+                select(firstVisibleIdx, resetScroll = false)
             }
             is CatalogResult.Failed -> categoriesState = CategoriesState.Failed(r.message)
+        }
+    }
+
+    fun applyHiddenCategories(hiddenIds: Set<String>) {
+        hiddenCategoryIds = hiddenIds
+        val loaded = categoriesState as? CategoriesState.Loaded ?: return
+        val curId = loaded.visible.getOrNull(selected)?.id
+        if (curId != null && curId in hiddenIds) {
+            val fallbackIdx = loaded.visible.indexOfFirst { it.id !in hiddenIds }
+            if (fallbackIdx >= 0) select(fallbackIdx, resetScroll = true)
         }
     }
 
@@ -165,13 +169,17 @@ class VodBrowseState(private val catalog: VodCatalog, val kind: VodKind) {
         if (resetScroll) gridState.requestScrollToItem(0)
     }
 
+    fun selectCategory(category: VodCategory, resetScroll: Boolean = true) {
+        val idx = categories.indexOfFirst { it.id == category.id }
+        if (idx >= 0) select(idx, resetScroll)
+    }
+
     fun changeSort(newSort: BrowseSort) { sort = newSort; remember(); reload(); gridState.requestScrollToItem(0) }
     fun changeGenre(value: String?) { genre = value; remember(); reload(); gridState.requestScrollToItem(0) }
     fun changeYearFrom(value: Int?) { yearFrom = value; remember(); reload(); gridState.requestScrollToItem(0) }
     fun changeLanguage(value: String?) { language = value; remember(); reload(); gridState.requestScrollToItem(0) }
     fun changeMinRating(value: Double?) { minRating = value; reload(); gridState.requestScrollToItem(0) }
 
-    /** A Kids profile's own rules, and the profile's rule for which categories are listed (adult categories, a Kids allow-list). */
     private var kids: KidsRules? = null
     val isKidsList: Boolean get() = kids != null
     private var categoryRule: (VodCategory) -> Boolean = { true }
@@ -209,18 +217,16 @@ class VodBrowseState(private val catalog: VodCatalog, val kind: VodKind) {
         val policy = ContentPolicy(minRating, hideUnrated, kids)
         val sc = scope?.takeIf { it.active }
         val local = indexed
-        val haveCopy = local != null && kids == null && ready(category.id)        // the device copy has no age or word filter, so a Kids profile reads the portal's pages
+        val haveCopy = local != null && kids == null && ready(category.id)
         val genres = genre?.let { listOf(it) } ?: sc?.indexGenres
-        val deviceCanDoIt = sc == null || sc.indexGenres != null || genre != null                      // the subtitle wording check needs the portal's own pages
+        val deviceCanDoIt = sc == null || sc.indexGenres != null || genre != null
         if (haveCopy && deviceCanDoIt && (sort != BrowseSort.NEWEST || policy.active || sc != null || viewFilter)) {
             usingIndex = true; sortUnavailable = false
-            // The defaults' rating floor also leaves out unrated titles, as it does in search.
             val floor = listOfNotNull(policy.minRating, sc?.minRating).maxOrNull()
             val effective = ContentPolicy(floor, policy.hideUnrated || sc?.minRating != null)
             titles = PagedTitles { page -> local!!.page(category.id, sort, effective, page, genres.orEmpty(), yearFrom, language) }
         } else {
             usingIndex = false; sortUnavailable = sort != BrowseSort.NEWEST || viewFilter
-            // The portal's pages, with the rating floor and the defaults applied to each page as it arrives.
             titles = PagedTitles(keep = { policy.passes(it) && (sc?.titlePasses(it) ?: true) }) { page -> catalog.titles(category.id, page).let { r -> if (r is CatalogResult.Ok && enricher != null) CatalogResult.Ok(VodPage(r.value.page, enricher!!(r.value.items), r.value.totalItems, r.value.pageSize)) else r } }
         }
     }
@@ -241,101 +247,147 @@ fun VodBrowseScreen(
     memory: FocusMemory,
     onOpen: (index: Int, item: VodItem) -> Unit,
     isFavorite: (VodItem) -> Boolean = { false },
-    /** Categories shown as "New in ..." rows on Home; Menu on a category rail row pins or unpins it. */
+    /** Categories shown as "New in ..." rows on Home; Menu on a category rail row offers Pin or Hide. */
     isPinned: (VodCategory) -> Boolean = { false },
     onTogglePin: (VodCategory) -> Unit = {},
+    hiddenCategoryIds: Set<String> = emptySet(),
+    onHideCategory: (VodCategory) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     var picker by remember(state) { mutableIntStateOf(0) }       // 0 none, 1 sort, 2 rating floor, 3 genre, 4 earliest year, 5 language
-    // Keyed on the state too: Movies and Shows share this call site, so going straight from one tab to the other keeps the
-    // composable and only swaps [state]; keyed on [connected] alone, Shows would never load its categories.
+    var categoryMenu by remember(state) { mutableStateOf<Pair<VodCategory, String>?>(null) }
+
     LaunchedEffect(connected, state) {
-        if (connected && !state.categoriesLoaded) withContext(Dispatchers.IO) { state.loadCategories() }
+        if (connected && !state.categoriesLoaded) withContext(Dispatchers.IO) { state.loadCategories(hiddenCategoryIds) }
+    }
+    LaunchedEffect(state, hiddenCategoryIds) {
+        state.applyHiddenCategories(hiddenCategoryIds)
     }
 
+    val shownCategories = remember(state.categoriesState, hiddenCategoryIds) {
+        state.categories.filterNot { it.id in hiddenCategoryIds }
+    }
+    val selectedCategoryId = state.categories.getOrNull(state.selected)?.id
+    val selectedVisibleIdx = shownCategories.indexOfFirst { it.id == selectedCategoryId }.coerceAtLeast(0)
+
     Box(modifier.fillMaxSize()) {
-    Row(
-        Modifier.fillMaxSize()
-            // Down from the tab bar lands on the category being browsed, whichever tab it came from (geometry alone picks
-            // the category rail under Movies but the Sort button under Shows).
-            .enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down)) { categoryFocusId(state.selected) }
-            .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
-    ) {
-        Column(Modifier.width(440.dp).fillMaxHeight()) {
-            when (val cs = state.categoriesState) {
-                is CategoriesState.Loaded -> {
-                    if (cs.visible.isEmpty()) {
-                        Message("No categories.")
-                    } else {
-                        // Left from the grid comes back to the category being browsed, not to whichever row is level with the card.
-                        LazyColumn(
-                            state = state.categoryListState, verticalArrangement = Arrangement.spacedBy(Spacing.S1),
-                            modifier = Modifier.enterAt(memory) { categoryFocusId(state.selected) },
-                        ) {
-                            itemsIndexed(cs.visible, key = { _, c -> c.id }) { index, category ->
-                                OsFocusable(
-                                    id = categoryFocusId(index), memory = memory, variant = FocusVariant.ROW,
-                                    modifier = Modifier.fillMaxWidth().onMenuKey { onTogglePin(category) }, onSelect = { state.select(index) },
-                                ) { _ ->
-                                    Text(
-                                        category.title + if (isPinned(category)) "  ✓" else "", style = Tokens.BodyLarge, maxLines = 1,
-                                        color = if (index == state.selected) Tokens.AccentPrimary else Tokens.TextPrimary,
-                                        modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp),
-                                    )
+        Row(
+            Modifier.fillMaxSize()
+                .enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down)) { categoryFocusId(selectedVisibleIdx) }
+                .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
+        ) {
+            Column(Modifier.width(440.dp).fillMaxHeight()) {
+                when (val cs = state.categoriesState) {
+                    is CategoriesState.Loaded -> {
+                        if (shownCategories.isEmpty()) {
+                            Message("No categories.")
+                        } else {
+                            LazyColumn(
+                                state = state.categoryListState, verticalArrangement = Arrangement.spacedBy(Spacing.S1),
+                                modifier = Modifier
+                                    .onFocusChanged { f ->
+                                        val rail = state.categoryListState
+                                        if (!f.hasFocus && rail.layoutInfo.visibleItemsInfo.none { it.index == selectedVisibleIdx }) {
+                                            rail.requestScrollToItem((selectedVisibleIdx - 3).coerceAtLeast(0))
+                                        }
+                                    }
+                                    .enterAt(memory) { categoryFocusId(selectedVisibleIdx) },
+                            ) {
+                                itemsIndexed(shownCategories, key = { _, c -> c.id }) { index, category ->
+                                    val id = categoryFocusId(index)
+                                    val isSelected = category.id == selectedCategoryId
+                                    OsFocusable(
+                                        id = id, memory = memory, variant = FocusVariant.ROW,
+                                        modifier = Modifier.fillMaxWidth().onMenuKey { categoryMenu = category to id },
+                                        onSelect = { state.selectCategory(category) },
+                                    ) { _ ->
+                                        Text(
+                                            category.title + if (isPinned(category)) "  ✓" else "", style = Tokens.BodyLarge, maxLines = 1,
+                                            color = if (isSelected) Tokens.AccentPrimary else Tokens.TextPrimary,
+                                            modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                is CategoriesState.Failed -> RetryText(cs.message, memory) {
-                    scope.launch {
-                        withContext(Dispatchers.IO) { state.loadCategories() }
-                        if (state.categoriesLoaded) { withFrameNanos { }; memory.tryFocus(categoryFocusId(0)) }
+                    is CategoriesState.Failed -> RetryText(cs.message, memory) {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { state.loadCategories(hiddenCategoryIds) }
+                            if (state.categoriesLoaded) { withFrameNanos { }; memory.tryFocus(categoryFocusId(0)) }
+                        }
                     }
+                    CategoriesState.Loading -> Message(if (connected) "Loading categories…" else "Waiting for the portal connection…")
                 }
-                CategoriesState.Loading -> Message(if (connected) "Loading categories…" else "Waiting for the portal connection…")
+            }
+
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                if (state.categoriesState is CategoriesState.Loaded && shownCategories.isNotEmpty()) {
+                    TitleGrid(state, portalUrl, memory, onOpen, isFavorite) { picker = it }
+                }
             }
         }
-
-        Column(Modifier.weight(1f).fillMaxHeight()) {
-            val loaded = state.categoriesState as? CategoriesState.Loaded
-            if (loaded != null && loaded.visible.isNotEmpty()) TitleGrid(state, portalUrl, memory, onOpen, isFavorite) { picker = it }
-        }
-    }
-    when (picker) {
-        1 -> {
-            val category = state.categories.getOrNull(state.selected)
-            val copy = category != null && state.indexed != null && state.ready(category.id)
-            ChoicePicker(
-                "Sort", BrowseSort.entries.map { Choice(it.name, it.label + if (it.needsIndex && !copy) "  (needs the title index)" else "") }, setOf(state.sort.name), multi = false,
-                note = if (copy) "Sorted on this device from the saved title list." else "Only the portal's order (newest added) is available until the title index has this category: Settings, Search, Build.",
-                memory = memory, returnFocusId = BROWSE_SORT_ID, onToggle = { id -> state.changeSort(BrowseSort.valueOf(id)) }, onClose = { picker = 0 },
+        when (picker) {
+            1 -> {
+                val category = state.categories.getOrNull(state.selected)
+                val copy = category != null && state.indexed != null && state.ready(category.id)
+                ChoicePicker(
+                    "Sort", BrowseSort.entries.map { Choice(it.name, it.label + if (it.needsIndex && !copy) "  (needs the title index)" else "") }, setOf(state.sort.name), multi = false,
+                    note = if (copy) "Sorted on this device from the saved title list." else "Only the portal's order (newest added) is available until the title index has this category: Settings, Search, Build.",
+                    memory = memory, returnFocusId = BROWSE_SORT_ID, onToggle = { id -> state.changeSort(BrowseSort.valueOf(id)) }, onClose = { picker = 0 },
+                )
+            }
+            3 -> ChoicePicker(
+                "Genre", listOf(Choice("any", "Any genre")) + GENRES.map { Choice(it, it) }, setOf(state.genre ?: "any"), multi = false,
+                note = "From the saved title list (portal genres, or the online tags). Needs the title index for this category.",
+                memory = memory, returnFocusId = BROWSE_GENRE_ID, onToggle = { id -> state.changeGenre(id.takeIf { it != "any" }) }, onClose = { picker = 0 },
+            )
+            4 -> ChoicePicker(
+                "Released since", listOf(Choice("any", "Any year")) + YEAR_STEPS.map { Choice("$it", "$it or later") }, setOf(state.yearFrom?.toString() ?: "any"), multi = false,
+                note = "Titles with no year are left out when a year is chosen.",
+                memory = memory, returnFocusId = BROWSE_YEAR_ID, onToggle = { id -> state.changeYearFrom(id.toIntOrNull()) }, onClose = { picker = 0 },
+            )
+            5 -> ChoicePicker(
+                "Original language", listOf(Choice("any", "Any language")) + LANGUAGES.map { Choice(it.first, it.second) }, setOf(state.language ?: "any"), multi = false,
+                note = "The title's original language from the online tags, so it only covers titles the tag check matched.",
+                memory = memory, returnFocusId = BROWSE_LANG_ID, onToggle = { id -> state.changeLanguage(id.takeIf { it != "any" }) }, onClose = { picker = 0 },
+            )
+            2 -> ChoicePicker(
+                "Hide titles rated below", listOf(Choice("any", "Show everything")) + ContentPolicy.STEPS.map { Choice("$it", "${"%.0f".format(it)}") },
+                setOf(state.minRating?.toString() ?: "any"), multi = false,
+                note = "The portal's rating: IMDb when it has one, otherwise Kinopoisk. This view only; the default is in Settings.",
+                memory = memory, returnFocusId = BROWSE_RATING_ID, onToggle = { id -> state.changeMinRating(id.toDoubleOrNull()) }, onClose = { picker = 0 },
             )
         }
-        3 -> ChoicePicker(
-            "Genre", listOf(Choice("any", "Any genre")) + GENRES.map { Choice(it, it) }, setOf(state.genre ?: "any"), multi = false,
-            note = "From the saved title list (portal genres, or the online tags). Needs the title index for this category.",
-            memory = memory, returnFocusId = BROWSE_GENRE_ID, onToggle = { id -> state.changeGenre(id.takeIf { it != "any" }) }, onClose = { picker = 0 },
-        )
-        4 -> ChoicePicker(
-            "Released since", listOf(Choice("any", "Any year")) + YEAR_STEPS.map { Choice("$it", "$it or later") }, setOf(state.yearFrom?.toString() ?: "any"), multi = false,
-            note = "Titles with no year are left out when a year is chosen.",
-            memory = memory, returnFocusId = BROWSE_YEAR_ID, onToggle = { id -> state.changeYearFrom(id.toIntOrNull()) }, onClose = { picker = 0 },
-        )
-        5 -> ChoicePicker(
-            "Original language", listOf(Choice("any", "Any language")) + LANGUAGES.map { Choice(it.first, it.second) }, setOf(state.language ?: "any"), multi = false,
-            note = "The title's original language from the online tags, so it only covers titles the tag check matched.",
-            memory = memory, returnFocusId = BROWSE_LANG_ID, onToggle = { id -> state.changeLanguage(id.takeIf { it != "any" }) }, onClose = { picker = 0 },
-        )
-        2 -> ChoicePicker(
-            "Hide titles rated below", listOf(Choice("any", "Show everything")) + ContentPolicy.STEPS.map { Choice("$it", "${"%.0f".format(it)}") },
-            setOf(state.minRating?.toString() ?: "any"), multi = false,
-            note = "The portal's rating: IMDb when it has one, otherwise Kinopoisk. This view only; the default is in Settings.",
-            memory = memory, returnFocusId = BROWSE_RATING_ID, onToggle = { id -> state.changeMinRating(id.toDoubleOrNull()) }, onClose = { picker = 0 },
-        )
-    }
+        categoryMenu?.let { (cat, returnFocus) ->
+            val pinned = isPinned(cat)
+            ChoicePicker(
+                title = PortalText.decodeEntities(cat.title),
+                options = buildList {
+                    add(Choice("pin", if (pinned) "Unpin from Home" else "Pin to Home"))
+                    if (cat.id != "*") add(Choice("hide", "Hide category"))
+                },
+                selected = emptySet(),
+                multi = false,
+                note = "Hidden categories can be restored from Settings.",
+                memory = memory,
+                returnFocusId = returnFocus,
+                onToggle = { id ->
+                    when (id) {
+                        "pin" -> onTogglePin(cat)
+                        "hide" -> {
+                            if (selectedCategoryId == cat.id) {
+                                shownCategories.firstOrNull { it.id != cat.id }?.let { state.selectCategory(it) }
+                            }
+                            onHideCategory(cat)
+                        }
+                    }
+                },
+                onClose = { categoryMenu = null },
+            )
+        }
     }
 }
 
@@ -367,7 +419,6 @@ private fun TitleGrid(state: VodBrowseState, portalUrl: String, memory: FocusMem
     }
 
     Row(Modifier.padding(bottom = Spacing.S1), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S2)) {
-        // A Kids list is filtered on the device, so the portal's total would overstate it: count what has passed so far.
         Text(if (state.isKidsList) "%,d%s titles".format(paged.items.size, if (paged.exhausted) "" else "+") else (paged.total?.let { "%,d titles".format(it) } ?: " "), style = Tokens.Body, color = Tokens.TextSecondary)
         OsFocusable(id = BROWSE_SORT_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = { onOpenPicker(1) }) { _ ->
             Text("Sort: ${state.sort.label}", style = Tokens.Body, color = if (state.sort != BrowseSort.NEWEST) Tokens.AccentPrimary else Tokens.TextPrimary, maxLines = 1,
@@ -408,12 +459,9 @@ private fun TitleGrid(state: VodBrowseState, portalUrl: String, memory: FocusMem
             }
             paged.items.isEmpty() && paged.error == null -> Message("No titles in this category.")
             paged.items.isEmpty() -> RetryText(paged.error!!, memory) { scope.launch { withContext(Dispatchers.IO) { paged.loadNext() } } }
-            // Right from the category rail enters the grid at its first visible title, not at the card level with the row.
             else -> LazyVerticalGrid(
                 columns = GridCells.Fixed(COLUMNS), state = gridState,
                 modifier = Modifier.enterAt(memory) { titleFocusId(gridState.firstVisibleItemIndex) },
-                // Room on every side for a focused card to grow into: the grid clips at its edges, which cut off the top ring of
-                // the first row (and the side ring of the first and last columns), as for card rows (see Spacing.CardRow).
                 contentPadding = Spacing.CardRow,
                 horizontalArrangement = Arrangement.spacedBy(Spacing.S2), verticalArrangement = Arrangement.spacedBy(Spacing.S2),
             ) {
@@ -483,20 +531,12 @@ private fun Message(text: String) {
     Text(text, style = Tokens.BodyLarge, color = Tokens.TextSecondary)
 }
 
-/**
- * Up or Down in the poster grid moves exactly one row, by position, however fast the keys come. Left to Compose's own focus
- * search, a held key raced the grid's scrolling and the focused card's growing: presses were dropped and focus drifted into
- * another column. Returns true when the key is handled; false from the first row going Up, so focus leaves for the filter buttons.
- */
 internal fun moveInGrid(from: Int, down: Boolean, last: Int, gridState: LazyGridState, memory: FocusMemory, scope: kotlinx.coroutines.CoroutineScope, pending: GridMove): Boolean {
-    // Keys can arrive faster than focus lands on a card that had to be scrolled into view: count from the card the last key
-    // aimed at while that is still on its way, not from the card that still has focus, or those presses all aim at one row.
     val now = System.nanoTime()
     val base = if (pending.target >= 0 && now - pending.at < GridMove.WINDOW_NANOS) pending.target else from
     var target = base + if (down) COLUMNS else -COLUMNS
     if (target < 0) { pending.target = -1; return false }
     if (target > last) {
-        // Below the last full row: the last card of a short final row, or stay put on the final row.
         if (base / COLUMNS >= last / COLUMNS) return true
         target = last
     }
@@ -507,7 +547,6 @@ internal fun moveInGrid(from: Int, down: Boolean, last: Int, gridState: LazyGrid
     return true
 }
 
-/** The card the last Up or Down key aimed at, and when, so a burst of keys moves one row each (see [moveInGrid]). */
 internal class GridMove {
     var target = -1
     var at = 0L

@@ -154,6 +154,9 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
      * [SearchResults.relaxed] set, so the viewer sees that the title exists and that the filters hid it.
      */
     fun search(query: String, filters: SearchFilters = SearchFilters(), categories: List<VodCategory> = emptyList(), policy: ContentPolicy = ContentPolicy(), personal: Personalization? = null, enrich: (List<VodItem>) -> List<VodItem> = { it }, cachedPrograms: (String) -> List<ProgramHit> = { emptyList() }): CatalogResult<SearchResults> {
+        if (policy.allowedCategoryIds != null && policy.allowedCategoryIds.isEmpty()) {
+            return CatalogResult.Ok(SearchResults(emptyList(), emptyList(), emptyList(), note = "No categories are allowed for this profile."))
+        }
         val first = searchOnce(query, filters, categories, policy, personal, enrich, cachedPrograms)
         if (!filters.isActive) return first
         val r = (first as? CatalogResult.Ok)?.value ?: return first
@@ -166,11 +169,32 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
 
     private fun searchOnce(query: String, filters: SearchFilters, categories: List<VodCategory>, policy: ContentPolicy, personal: Personalization?, enrich: (List<VodItem>) -> List<VodItem>, cachedPrograms: (String) -> List<ProgramHit>): CatalogResult<SearchResults> {
         val q = query.trim()
-        val plan = FilterRules.plan(categories, filters)
+        val effectiveAllowed = policy.allowedCategoryIds?.minus(policy.hiddenCategoryIds)
+        if (effectiveAllowed != null && effectiveAllowed.isEmpty()) {
+            return CatalogResult.Ok(SearchResults(emptyList(), emptyList(), emptyList(), note = "No categories are allowed for this profile."))
+        }
+        val permittedCategories = categories.filter { policy.passesCategory(it.id) }
+        if (categories.isNotEmpty() && permittedCategories.isEmpty()) {
+            return CatalogResult.Ok(SearchResults(emptyList(), emptyList(), emptyList(), note = "No category matches the language and category choices."))
+        }
+        if (filters.categoryIds.isNotEmpty() && effectiveAllowed != null && (filters.categoryIds intersect effectiveAllowed).isEmpty()) {
+            return CatalogResult.Ok(SearchResults(emptyList(), emptyList(), emptyList(), note = "No category matches the language and category choices."))
+        }
+        if (filters.categoryIds.isNotEmpty() && filters.categoryIds.all { it in policy.hiddenCategoryIds }) {
+            return CatalogResult.Ok(SearchResults(emptyList(), emptyList(), emptyList(), note = "No category matches the language and category choices."))
+        }
+        val plan = if (effectiveAllowed != null) {
+            val targetCategoryIds = if (filters.categoryIds.isNotEmpty()) filters.categoryIds intersect effectiveAllowed else effectiveAllowed
+            val planCategories = if (permittedCategories.isNotEmpty()) permittedCategories else targetCategoryIds.map { VodCategory(it, "") }
+            FilterRules.plan(planCategories, filters.copy(categoryIds = targetCategoryIds))
+        } else {
+            FilterRules.plan(permittedCategories, filters)
+        }
         if (plan.none) return CatalogResult.Ok(SearchResults(emptyList(), emptyList(), emptyList(), note = "No category matches the language and category choices."))
         val titles = mutableListOf<VodItem>()
+        val resolvedCategory = HashMap<String, String>()
         val hinted = HashSet<String>()                    // ids of titles from a category whose name mentions English subtitles
-        val subsCategories = categories.filter { FilterRules.mentionsEnglishSubtitles(it.title) }.mapTo(HashSet()) { it.id }
+        val subsCategories = permittedCategories.filter { FilterRules.mentionsEnglishSubtitles(it.title) }.mapTo(HashSet()) { it.id }
         var note: String? = null
         var truncated = false                             // the portal had more pages than were read
 
@@ -183,6 +207,9 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
                 val result = session.withSession { m -> m.call { c -> val (r, p) = c.vodSearch(q, page, category); parsed = p; r } } ?: return null
                 val p = parsed
                 if (!result.ok || p == null) return page > 1                // keep what was read after page 1
+                p.items.forEach { item ->
+                    if (category != "*" && item.categoryId == null) resolvedCategory.putIfAbsent(item.id, category)
+                }
                 titles += p.items.filter { known.add(it.id) }
                 p.items.forEach(onPage)
                 fetched += p.items.size
@@ -195,12 +222,13 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
         if (filters.scope != SearchScope.LIVE) {
             if (plan.ids == null) {
                 when (read("*", maxPages)) { null -> return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED); false -> return CatalogResult.Failed(NO_RESULTS); true -> Unit }
+                titles.retainAll { policy.passesCategory(it.categoryId) }
             } else {
                 // One global search, narrowed by category here.
                 when (read("*", GLOBAL_PAGES)) { null -> return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED); false -> return CatalogResult.Failed(NO_RESULTS); true -> Unit }
                 val carriesCategory = titles.isNotEmpty() && titles.all { it.categoryId != null }
                 if (carriesCategory || titles.isEmpty()) {
-                    titles.retainAll { it.categoryId in plan.allIds }
+                    titles.retainAll { it.categoryId in plan.allIds && policy.passesCategory(it.categoryId) }
                     titles.forEach { if (it.categoryId in subsCategories) hinted += it.id }
                     if (truncated) note = "The portal found more matches than were read; type more of the name to narrow it."
                     SearchHooks.event("filtered globally categories=${plan.allIds.size}")
@@ -208,6 +236,7 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
                     // This portal does not say which category a title is in: ask the matching categories one at a time.
                     titles.clear()
                     for (category in plan.ids) {
+                        if (!policy.passesCategory(category)) continue
                         val mentionsSubs = category in subsCategories
                         if (read(category, 2) { if (mentionsSubs) hinted += it.id } == null) return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED)
                     }
@@ -225,9 +254,11 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
         // The profile's rating floor applies unless the viewer chose a rating filter for this search.
         val enriched = enrich(titles).filter { SearchRanking.explains(it, q) }
         val kept = enriched.filter {
+            val effectiveCatId = it.categoryId ?: resolvedCategory[it.id]
             FilterRules.passes(it, filters, categoryHint = it.id in hinted) &&
                 policy.passesAudience(it) &&
-                (filters.minRating != null || policy.passes(it)) &&
+                policy.passesCategory(effectiveCatId) &&
+                (filters.minRating != null || policy.passes(it.shownRating?.value)) &&
                 matchesQuality(it.name, filters.quality)
         }
         val ranked = SearchRanking.rank(kept, q, personal)

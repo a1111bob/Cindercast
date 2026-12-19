@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -14,9 +15,20 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.key
+import io.github.ravindren_sm.openstream.data.NextEpisodeLogic
+import io.github.ravindren_sm.openstream.data.SearchScope
+import io.github.ravindren_sm.openstream.ui.theme.Radii
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
 import io.github.ravindren_sm.openstream.data.LiveCatalog
 import io.github.ravindren_sm.openstream.data.LivePlayback
 import io.github.ravindren_sm.openstream.data.PlayTarget
@@ -138,6 +150,47 @@ import io.github.ravindren_sm.openstream.ui.screens.SessionStatusLine
 import io.github.ravindren_sm.openstream.ui.screens.SetupScreen
 import io.github.ravindren_sm.openstream.ui.screens.channelFocusId
 import io.github.ravindren_sm.openstream.ui.screens.initialFocusId
+import io.github.ravindren_sm.openstream.ui.screens.GUIDE_MINI_PLAYER_ID
+import io.github.ravindren_sm.openstream.ui.screens.LIVE_MINI_PLAYER_ID
+import io.github.ravindren_sm.openstream.ui.screens.LIVE_SORT_ID
+import io.github.ravindren_sm.openstream.ui.screens.MultiViewScreen
+import io.github.ravindren_sm.openstream.ui.screens.PinnedCustomGroupRow
+import io.github.ravindren_sm.openstream.ui.components.BackupDestination
+import io.github.ravindren_sm.openstream.ui.components.BackupDialog
+import io.github.ravindren_sm.openstream.ui.components.BackupDialogMode
+import io.github.ravindren_sm.openstream.ui.components.CornerMiniPlayer
+import io.github.ravindren_sm.openstream.ui.components.MINI_PLAYER_EXPAND_ID
+import io.github.ravindren_sm.openstream.ui.components.ReminderToastOverlay
+import io.github.ravindren_sm.openstream.data.ApkInstaller
+import io.github.ravindren_sm.openstream.data.BackupCodec
+import io.github.ravindren_sm.openstream.data.BackupPayload
+import io.github.ravindren_sm.openstream.data.BackupStorage
+import io.github.ravindren_sm.openstream.data.CatchUpPlayback
+import io.github.ravindren_sm.openstream.data.CompanionMode
+import io.github.ravindren_sm.openstream.data.CompanionServer
+import io.github.ravindren_sm.openstream.data.ConnectionTester
+import io.github.ravindren_sm.openstream.data.DownloadResult
+import io.github.ravindren_sm.openstream.data.InstallLaunchResult
+import io.github.ravindren_sm.openstream.data.LiveMiniPlayerController
+import io.github.ravindren_sm.openstream.data.SleepTimerController
+import io.github.ravindren_sm.openstream.data.SportsReminderLogic
+import io.github.ravindren_sm.openstream.data.StreamHealthRegistry
+import io.github.ravindren_sm.openstream.data.TestResult
+import io.github.ravindren_sm.openstream.data.TrackPreferencesStore
+import io.github.ravindren_sm.openstream.data.UpNextResolver
+import io.github.ravindren_sm.openstream.data.UpdateChecker
+import io.github.ravindren_sm.openstream.data.UpdateStatus
+import io.github.ravindren_sm.openstream.nav.KidsRoutes
+import io.github.ravindren_sm.openstream.profiles.db.CustomChannelGroupEntity
+import io.github.ravindren_sm.openstream.profiles.db.CustomChannelGroupMemberEntity
+import io.github.ravindren_sm.openstream.profiles.db.HiddenCategoryEntity
+import io.github.ravindren_sm.openstream.profiles.db.HistoryEntity
+import io.github.ravindren_sm.openstream.profiles.db.SportsReminderEntity
+import io.github.ravindren_sm.openstream.provider.AesGcmBox
+import io.github.ravindren_sm.openstream.provider.EpgProgramme
+import io.github.ravindren_sm.openstream.provider.LiveChannel
+import io.github.ravindren_sm.openstream.provider.PortalSettings
+import io.github.ravindren_sm.openstream.ui.theme.Spacing
 import io.github.ravindren_sm.openstream.ui.theme.Tokens
 
 /**
@@ -156,16 +209,49 @@ private sealed interface ProfileOverlay {
 
 private data class PinPrompt(val title: String, val choosing: Boolean, val onAuthorized: () -> Unit)
 
+private data class ProfileExtras(
+    val reminders: List<SportsReminderEntity>,
+    val hidden: List<HiddenCategoryEntity>,
+    val customGroups: List<CustomChannelGroupEntity>,
+    val customMembers: List<CustomChannelGroupMemberEntity>,
+)
+
+private const val PIN_KIND_CUSTOM_GROUP = "CUSTOM_GROUP"
+
 @Composable
-fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
+fun AppShell(
+    store: SettingsStore,
+    session: PortalSession,
+    onExit: () -> Unit,
+    db: OpenStreamDb? = null,
+    updateChecker: UpdateChecker? = null,
+    companionPort: Int = CompanionServer.DEFAULT_PORT,
+    verifyPortal: suspend (PortalSettings) -> TestResult = { ConnectionTester.run(it) },
+    onInstallApk: (android.content.Context, java.io.File) -> InstallLaunchResult = ApkInstaller::launchInstall,
+    backupStorage: BackupStorage? = null,
+    nowSecProvider: () -> Long = { System.currentTimeMillis() / 1000 },
+    miniPlayerController: LiveMiniPlayerController? = null,
+    tagKeyBox: AesGcmBox? = null,
+    initialRouteOverride: Route? = null,
+    skipInitialUpdateCheck: Boolean = false,
+    onCompanionServerChange: ((CompanionServer?) -> Unit)? = null,
+) {
     // First run (or unreadable settings) starts on the setup screen; otherwise on Home.
     val loaded = remember { store.load() }
     val notice = if (loaded is SettingsStore.Loaded.Unreadable) "The saved settings could not be opened on this device. Please enter them again." else null
-    var stack by remember { mutableStateOf(NavStack.start(if (loaded is SettingsStore.Loaded.Found) Route.HOME else Route.SETUP)) }
+    var stack by remember { mutableStateOf(NavStack.start(initialRouteOverride ?: if (loaded is SettingsStore.Loaded.Found) Route.HOME else Route.SETUP)) }
     val memory = remember { FocusMemory() }
     // Live TV browsing state lives here so it survives opening a channel and coming back. A new
     // portal (saved from setup) gets a fresh one, so nothing from the old portal is shown.
     var portalEpoch by remember { mutableIntStateOf(0) }
+    var livePlayerLaunchToken by remember { mutableIntStateOf(0) }
+    var shellNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(shellNotice) {
+        if (shellNotice != null) {
+            delay(4_000L)
+            shellNotice = null
+        }
+    }
     val liveGroupPrefs = LocalContext.current.let { c -> remember { c.applicationContext.getSharedPreferences("browse", android.content.Context.MODE_PRIVATE) } }
     val liveState = remember(portalEpoch) {
         LiveBrowseState(LiveCatalog(session)).also { s ->
@@ -174,6 +260,18 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
         }
     }
     val livePlayback = remember(portalEpoch) { LivePlayback(session) }
+    val catchUpPlayback = remember(portalEpoch) { CatchUpPlayback(session) }
+    val healthRegistry = remember(portalEpoch) { StreamHealthRegistry() }
+    val miniPlayer = remember(miniPlayerController) { miniPlayerController ?: LiveMiniPlayerController() }
+    val sleepTimer = remember { SleepTimerController() }
+    fun openLivePlayer(params: Map<String, String>, returnFocusId: String? = memory.focusedId) {
+        livePlayerLaunchToken++
+        stack = stack.navigate(Route.LIVE_PLAYER, params, currentFocusId = returnFocusId)
+    }
+    fun openVodPlayer(params: Map<String, String> = emptyMap(), returnFocusId: String? = memory.focusedId) {
+        miniPlayer.stop()
+        stack = stack.navigate(Route.VOD_PLAYER, params, currentFocusId = returnFocusId)
+    }
     // TV Guide: which channels it lists, and the per-channel guide cache.
     val liveCatalog = remember(portalEpoch) { LiveCatalog(session) }
     val guideLoader = remember(portalEpoch) { GuideLoader(session) }
@@ -198,9 +296,12 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     // The show page being viewed (seasons, loaded episodes, scroll), kept while an episode plays.
     var showDetail: ShowDetailState? by remember(portalEpoch) { mutableStateOf(null) }
     val appContext = LocalContext.current
+    val effectiveDb = remember(db) { db ?: OpenStreamDb.get(appContext) }
+    val trackPrefs = remember { TrackPreferencesStore(appContext.getSharedPreferences("player_prefs", android.content.Context.MODE_PRIVATE)) }
+    val effectiveBackupStorage = remember(backupStorage) { backupStorage ?: BackupStorage(appContext) }
     // The person watching. Until the profile picker exists there is one default profile ("Family"), made on first
     // use; history and resume positions belong to it.
-    val repo = remember { ProfileRepository(OpenStreamDb.get(appContext)) }
+    val repo = remember(effectiveDb) { ProfileRepository(effectiveDb) }
     var profileId by remember { mutableLongStateOf(0L) }
     var profiles by remember { mutableStateOf<List<ProfileInfo>>(emptyList()) }
     val profilePrefs = remember { appContext.getSharedPreferences("profiles", android.content.Context.MODE_PRIVATE) }
@@ -232,10 +333,44 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     val profile: ProfileInfo? = profiles.firstOrNull { it.id == profileId }
     val isKids = profile?.isKids == true
     val resumeStore = remember { ProfileResumeStore(PrefsResumeStore(appContext)) { profileId } }
-    val recorder = remember { RoomHistoryRecorder(repo, { profileId }, io.github.ravindren_sm.openstream.data.AppScope.io) }
+    val recorder = remember(repo) { RoomHistoryRecorder(repo, { profileId }, io.github.ravindren_sm.openstream.data.AppScope.io) }
     // Favorites (channels, movies, shows) of the current profile, shared by every screen that shows a heart.
-    val favorites = remember { FavoritesState(repo, { profileId }, io.github.ravindren_sm.openstream.data.AppScope.io) }
+    val favorites = remember(repo) { FavoritesState(repo, { profileId }, io.github.ravindren_sm.openstream.data.AppScope.io) }
     LaunchedEffect(profileId) { if (profileId > 0L) withContext(Dispatchers.IO) { favorites.reload() } }
+    // R1 / R2 transient shell state (multi-view, fallback feeds, catch-up, reminders, hidden categories, custom groups).
+    var multiViewLeft: LiveChannel? by remember(portalEpoch) { mutableStateOf(null) }
+    var multiViewChannels: List<LiveChannel> by remember(portalEpoch) { mutableStateOf(emptyList()) }
+    var liveFallbackCandidates: List<LiveChannel> by remember(portalEpoch) { mutableStateOf(emptyList()) }
+    var catchUpTarget: PlayTarget? by remember(portalEpoch) { mutableStateOf(null) }
+    var reminders by remember { mutableStateOf<List<SportsReminderEntity>>(emptyList()) }
+    var dueReminder by remember { mutableStateOf<SportsReminderEntity?>(null) }
+    var hiddenCategories by remember { mutableStateOf<List<HiddenCategoryEntity>>(emptyList()) }
+    var customGroups by remember { mutableStateOf<List<CustomChannelGroupEntity>>(emptyList()) }
+    var customGroupMembers by remember { mutableStateOf<List<CustomChannelGroupMemberEntity>>(emptyList()) }
+    suspend fun loadProfileExtras(pid: Long = profileId) {
+        if (pid <= 0L) {
+            reminders = emptyList(); hiddenCategories = emptyList(); customGroups = emptyList(); customGroupMembers = emptyList()
+            return
+        }
+        val extras = withContext(Dispatchers.IO) {
+            ProfileExtras(
+                reminders = repo.activeReminders(pid),
+                hidden = repo.hiddenCategories(pid),
+                customGroups = repo.customGroups(pid),
+                customMembers = repo.allCustomGroupMembers(pid),
+            )
+        }
+        reminders = extras.reminders
+        hiddenCategories = extras.hidden
+        customGroups = extras.customGroups
+        customGroupMembers = extras.customMembers
+    }
+    LaunchedEffect(profileId) { if (profileId > 0L) loadProfileExtras(profileId) }
+    val reminderIds = remember(reminders) { reminders.mapTo(HashSet()) { it.reminderId } }
+    val hiddenLiveIds = remember(hiddenCategories) { hiddenCategories.filter { it.kind == PinKinds.LIVE }.mapTo(HashSet()) { it.categoryId } }
+    val hiddenMovieIds = remember(hiddenCategories) { hiddenCategories.filter { it.kind == PinKinds.MOVIES }.mapTo(HashSet()) { it.categoryId } }
+    val hiddenShowIds = remember(hiddenCategories) { hiddenCategories.filter { it.kind == PinKinds.SHOWS }.mapTo(HashSet()) { it.categoryId } }
+    val allHiddenVodIds = remember(hiddenMovieIds, hiddenShowIds) { hiddenMovieIds + hiddenShowIds }
     // The favorite channels being played (a fixed list to zap through), and the favorite movie whose page is open.
     var favPlayer: PagedChannels? by remember { mutableStateOf(null) }
     var favItem: VodItem? by remember { mutableStateOf(null) }
@@ -244,11 +379,14 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     var continueTiles: List<ContinueTile>? by remember { mutableStateOf(null) }
     var tilesFresh by remember { mutableStateOf(false) }   // Home's rows were re-read since it was entered
     var recentTiles: List<ContinueTile> by remember { mutableStateOf(emptyList()) }
+    var lastFinishedForUpNext: List<HistoryEntity> by remember { mutableStateOf(emptyList()) }
+    val upNextResolver = remember(portalEpoch, repo) { UpNextResolver(vodCatalog, repo) }
     val tileScope = rememberCoroutineScope()
     suspend fun loadTiles() {
         val (unfinished, finished) = withContext(Dispatchers.IO) { repo.continueWatching(profileId, 30) to repo.recentlyFinished(profileId, 30) }
         val keep = ContinueItems.from(unfinished)
         continueTiles = keep
+        lastFinishedForUpNext = finished
         // A show already under Continue watching is not repeated under Recently watched.
         recentTiles = ContinueItems.from(finished, exclude = keep.mapTo(HashSet()) { it.titleKey })
     }
@@ -262,29 +400,39 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     LaunchedEffect(Unit) { (loaded as? SettingsStore.Loaded.Found)?.let { session.configure(it.settings) } }
 
     val appVersion = remember { runCatching { appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName }.getOrNull().orEmpty().ifEmpty { "0.1.3" } }
-    val updateChecker = remember { io.github.ravindren_sm.openstream.data.UpdateChecker(appContext.getSharedPreferences("updates", android.content.Context.MODE_PRIVATE), appVersion) }
-    var updateStatus by remember { mutableStateOf<io.github.ravindren_sm.openstream.data.UpdateStatus>(io.github.ravindren_sm.openstream.data.UpdateStatus.Idle) }
-    LaunchedEffect(Unit) { updateStatus = withContext(Dispatchers.IO) { updateChecker.check(force = false) } }
+    val effectiveUpdateChecker = remember(updateChecker, appVersion) {
+        updateChecker ?: UpdateChecker(appContext.getSharedPreferences("updates", android.content.Context.MODE_PRIVATE), appVersion)
+    }
+    var updateStatus by remember { mutableStateOf<UpdateStatus>(UpdateStatus.Idle) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableStateOf<String?>(null) }
+    var updateInstallMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(skipInitialUpdateCheck, effectiveUpdateChecker) {
+        if (!skipInitialUpdateCheck) {
+            updateStatus = withContext(Dispatchers.IO) { effectiveUpdateChecker.check(force = false) }
+        }
+    }
 
     // Search: the box text and the last outcome live here so they survive opening a result and coming back.
     val searchCatalog = remember(portalEpoch) { SearchCatalog(session) }
     val searchState = remember(portalEpoch) { SearchState() }
-    val db = remember { OpenStreamDb.get(appContext) }
     // The profile's content filter (rating floor), kept per profile on the device.
     val policyStore = remember { ContentPolicyStore(appContext.getSharedPreferences("search", android.content.Context.MODE_PRIVATE)) }
     var contentPolicy by remember { mutableStateOf(ContentPolicy()) }
     LaunchedEffect(profileId) { if (profileId > 0L) contentPolicy = policyStore.load(profileId) }
     // Optional online tags (themoviedb.org): the viewer's own key, sealed on the device; a background crawl that fills in age certifications.
     val tagPrefs = remember { appContext.getSharedPreferences("search", android.content.Context.MODE_PRIVATE) }
-    val tagKeyStore = remember { TmdbKeyStore(java.io.File(appContext.filesDir, "tag-key.bin"), io.github.ravindren_sm.openstream.data.AndroidKeystoreKey.box()) }
+    val effectiveTagBox = remember(tagKeyBox) { tagKeyBox ?: io.github.ravindren_sm.openstream.data.AndroidKeystoreKey.box() }
+    val tagKeyStore = remember(effectiveTagBox) { TmdbKeyStore(java.io.File(appContext.filesDir, "tag-key.bin"), effectiveTagBox) }
     var tagKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { tagKey = withContext(Dispatchers.IO) { tagKeyStore.load() } }
-    val tagEnricher = remember { io.github.ravindren_sm.openstream.data.TagEnricher(db.titleTags()) }
+    val tagEnricher = remember(effectiveDb) { io.github.ravindren_sm.openstream.data.TagEnricher(effectiveDb.titleTags()) }
     var tagTick by remember { mutableIntStateOf(0) }
     var tagKeyDialog by remember { mutableStateOf(false) }
-    val tagger = remember(tagKey) {
+    var backupDialogMode by remember { mutableStateOf<BackupDialogMode?>(null) }
+    val tagger = remember(tagKey, effectiveDb) {
         val client = tagKey?.let { TmdbClient(it) }
-        val tags = db.titleTags()
+        val tags = effectiveDb.titleTags()
         TitleTagger(
             storage = object : TagStorage {
                 override suspend fun nextUntagged(limit: Int) = tags.untagged(limit)
@@ -300,19 +448,30 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     var imdbBusy by remember { mutableStateOf(false) }
     var imdbMessage by remember { mutableStateOf<String?>(null) }
     var imdbCounts by remember { mutableStateOf(0 to 0) }                  // titles with an id, titles rated
-    LaunchedEffect(tagTick, imdbBusy, tagger.status.counts.checked / 1000) { imdbCounts = withContext(Dispatchers.IO) { db.titleTags().withImdbId() to db.titleTags().imdbScored() } }
+    LaunchedEffect(tagTick, imdbBusy, tagger.status.counts.checked / 1000) { imdbCounts = withContext(Dispatchers.IO) { effectiveDb.titleTags().withImdbId() to effectiveDb.titleTags().imdbScored() } }
     var kidsTags by remember { mutableStateOf(KidsTags.NONE) }
     LaunchedEffect(profileId, profiles, tagger.status.counts.checked / 200) {
         kidsTags = if (profile?.isKids == true) withContext(Dispatchers.IO) {
-            val rows = db.titleTags().kidsView()
+            val rows = effectiveDb.titleTags().kidsView()
             KidsTags(rows.filter { it.certAge != null }.associate { it.id to it.certAge!! }, rows.filter { it.flagged }.mapTo(HashSet()) { it.id })
         } else KidsTags.NONE
     }
     // A Kids profile's rules sit on top of the rating floor: age label, word list, allowed categories, no Live TV.
     var kidsAllowed by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(profileId, profiles) { kidsAllowed = if (profile?.isKids == true) withContext(Dispatchers.IO) { repo.kidsAllowed(profileId) } else emptySet() }
-    val effectivePolicy = remember(contentPolicy, profile?.id, profile?.isKids, profile?.maxAgeLevel, kidsTags) {
-        if (profile?.isKids == true) contentPolicy.copy(kids = KidsRules(profile.maxAgeLevel, tags = kidsTags)) else contentPolicy
+    val effectivePolicy = remember(contentPolicy, profile?.id, profile?.isKids, profile?.maxAgeLevel, kidsTags, kidsAllowed, allHiddenVodIds) {
+        if (profile?.isKids == true) {
+            contentPolicy.copy(
+                kids = KidsRules(profile.maxAgeLevel, tags = kidsTags),
+                allowedCategoryIds = kidsAllowed,
+                hiddenCategoryIds = allHiddenVodIds,
+            )
+        } else {
+            contentPolicy.copy(
+                allowedCategoryIds = null,
+                hiddenCategoryIds = allHiddenVodIds,
+            )
+        }
     }
     val vodCategoryRule: (io.github.ravindren_sm.openstream.data.VodCategory) -> Boolean = remember(profile, kidsAllowed) {
         { c -> profile == null || ParentalPolicy.categoryVisible(profile, c.id, io.github.ravindren_sm.openstream.provider.PortalText.decodeEntities(c.title), kidsAllowed) }
@@ -328,11 +487,18 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     // ---- profile actions ----
     var pinIsSet by remember { mutableStateOf(false) }
     LaunchedEffect(pinPrompt == null, profiles) { pinIsSet = withContext(Dispatchers.IO) { repo.pins.isSet() } }
+    var showCompletedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showHistoryTick by remember { mutableIntStateOf(0) }
     fun startAs(p: ProfileInfo) {
         profileId = p.id
         profilePrefs.edit().putLong("last_profile", p.id).apply()
         profileOverlay = ProfileOverlay.Closed
-        searchState.query = ""; searchState.phase = SearchPhase.Idle; searchState.shown = null; searchState.shownKey = null; showDetail = null
+        searchState.query = ""; searchState.phase = SearchPhase.Idle; searchState.shown = null; searchState.shownKey = null
+        if (p.isKids && searchState.filters.scope == SearchScope.LIVE) {
+            searchState.filters = searchState.filters.copy(scope = SearchScope.ALL)
+        }
+        showDetail = null; showCompletedKeys = emptySet(); dueReminder = null; multiViewLeft = null; catchUpTarget = null; shellNotice = null
+        if (p.isKids) miniPlayer.stop()
         stack = NavStack.start(Route.HOME)
     }
     // Leaving a Kids profile needs the PIN (when one is set); every other switch is free.
@@ -416,10 +582,11 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
         searchState.phase = SearchPhase.Loading
         val result = withContext(Dispatchers.IO) {
             searchCatalog.search(q, searchState.filters, searchState.categories, effectivePolicy, if (orderByStats) personalization else null, tagEnricher::enrich) { query ->
+                if (isKids) return@search emptyList()
                 val needle = SearchRanking.normalize(query)
-                val now = System.currentTimeMillis() / 1000
+                val now = nowSecProvider()
                 val gameHits = sportsState.games.current(now)
-                    .filter { l -> SearchRanking.normalize(l.programme?.name.orEmpty()).contains(needle) }
+                    .filter { l -> l.channel.id !in hiddenLiveIds && SearchRanking.normalize(l.programme?.name.orEmpty()).contains(needle) }
                 val groupedGames = io.github.ravindren_sm.openstream.data.GameGroups.group(gameHits).map { g ->
                     val label = if (g.live) "Live now" else "Upcoming"
                     val ch = if (g.feeds.size == 1) "1 channel" else "${g.feeds.size} channels"
@@ -452,11 +619,15 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
         searchState.defaultFilters = saved
         if (saved != null) searchState.filters = saved           // the default applies from the start of each visit
     }
-    LaunchedEffect(stack.current.route == Route.SEARCH, connected, vodCatalog, profile?.showAdultCategories) {
+    LaunchedEffect(stack.current.route == Route.SEARCH, connected, vodCatalog, profile?.showAdultCategories, isKids, kidsAllowed, allHiddenVodIds) {
         if (stack.current.route == Route.SEARCH && connected) {
-            val allowAdult = profile?.showAdultCategories == true
+            val allowAdult = !isKids && profile?.showAdultCategories == true
             when (val r = withContext(Dispatchers.IO) { vodCatalog.allCategories() }) {
-                is CatalogResult.Ok -> searchState.categories = if (allowAdult) r.value else r.value.filterNot { io.github.ravindren_sm.openstream.profiles.CategoryRules.isAdult(it.title) }
+                is CatalogResult.Ok -> searchState.categories = r.value.filter { cat ->
+                    (allowAdult || !CategoryRules.isAdult(cat.title)) &&
+                        cat.id !in allHiddenVodIds &&
+                        (!isKids || cat.id in kidsAllowed)
+                }
                 is CatalogResult.Failed -> Unit
             }
         }
@@ -465,7 +636,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     var pins: List<io.github.ravindren_sm.openstream.profiles.db.PinnedCategoryEntity> by remember { mutableStateOf(emptyList()) }
     suspend fun loadPins() {
         pins = withContext(Dispatchers.IO) {
-            listOf(PinKinds.MOVIES, PinKinds.SHOWS, PinKinds.LIVE).flatMap { repo.pinnedCategories(profileId, it) }
+            listOf(PinKinds.MOVIES, PinKinds.SHOWS, PinKinds.LIVE, PIN_KIND_CUSTOM_GROUP).flatMap { repo.pinnedCategories(profileId, it) }
         }
     }
     LaunchedEffect(profileId) { if (profileId > 0L) loadPins() }
@@ -484,14 +655,26 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             loadPins()
         }
     }
+    val pinnedCustomGroupIds = remember(pins) {
+        pins.filter { it.kind == PIN_KIND_CUSTOM_GROUP }.mapNotNullTo(HashSet()) { it.categoryId.toLongOrNull() }
+    }
+    val pinnedCustomGroups = remember(customGroups, customGroupMembers, pinnedCustomGroupIds, isKids) {
+        if (isKids) emptyList()
+        else customGroups.filter { it.id in pinnedCustomGroupIds }.map { cg ->
+            val chs = customGroupMembers.filter { it.groupId == cg.id }.sortedBy { it.position }.map { m ->
+                LiveChannel(m.channelId, m.channelNumber, m.channelName, m.playCmd, m.logo)
+            }
+            PinnedCustomGroupRow(cg, chs)
+        }
+    }
     // The guide's first group: favorites when there are some, otherwise the portal's first group ("All channels").
     val onGuide = stack.current.route == Route.TV_GUIDE
-    LaunchedEffect(onGuide, connected, favorites.all.size) {
+    LaunchedEffect(onGuide, connected, favorites.all.size, hiddenLiveIds) {
         if (!onGuide || !connected || guideState.groupId != null) return@LaunchedEffect
         if (!liveState.genresLoaded) withContext(Dispatchers.IO) { liveState.loadGenres() }
         val favs = favorites.channels()
         if (favs.isNotEmpty()) guideState.select(FAVORITES_GROUP, "Favorites", PagedChannels.fixed(favs.map(FavoriteItems::toChannel)))
-        else liveState.genres.firstOrNull()?.let { g -> guideState.select(g.id, PortalText.decodeEntities(g.title), PagedChannels { page -> liveCatalog.channels(g.id, page) }) }
+        else liveState.genres.firstOrNull { it.id !in hiddenLiveIds }?.let { g -> guideState.select(g.id, PortalText.decodeEntities(g.title), PagedChannels { page -> liveCatalog.channels(g.id, page) }) }
     }
     // Type-ahead suggestions from text already on the device; the channel list is read ahead once Search is first opened.
     val onSearchRoute = stack.current.route == Route.SEARCH
@@ -499,12 +682,12 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     LaunchedEffect(onSearchRoute, connected, searchCatalog) {
         if (onSearchRoute && connected && !channelsWarm) { withContext(Dispatchers.IO) { searchCatalog.warmChannels() }; channelsWarm = true }
     }
-    val searchSources = remember(portalEpoch) { SearchSources(repo, favorites, db.catalogIndex()) { searchCatalog.cachedChannelNames() } }
+    val searchSources = remember(portalEpoch, repo, effectiveDb) { SearchSources(repo, favorites, effectiveDb.catalogIndex()) { searchCatalog.cachedChannelNames() } }
     // The title index: opt-in, gentle, runs only while connected and not playing.
-    val indexer = remember(portalEpoch) { TitleIndexer(vodCatalog, db.catalogIndex(), appContext.getSharedPreferences("search", android.content.Context.MODE_PRIVATE)) }
+    val indexer = remember(portalEpoch, effectiveDb) { TitleIndexer(vodCatalog, effectiveDb.catalogIndex(), appContext.getSharedPreferences("search", android.content.Context.MODE_PRIVATE)) }
     // Saved searches: named searches over the on-device title index (per profile; adult profiles only).
     val savedStore = remember { io.github.ravindren_sm.openstream.data.SavedSearchStore(appContext.getSharedPreferences("saved_searches", android.content.Context.MODE_PRIVATE)) }
-    val savedRunner = remember { io.github.ravindren_sm.openstream.data.SavedSearchRunner(db.catalogIndex(), tagEnricher) }
+    val savedRunner = remember(effectiveDb, tagEnricher) { io.github.ravindren_sm.openstream.data.SavedSearchRunner(effectiveDb.catalogIndex(), tagEnricher) }
     LaunchedEffect(searchState.query, searchState.filters, effectivePolicy, indexer.status.titles > 0) {
         val q = searchState.query.trim()
         val f = searchState.filters
@@ -513,13 +696,18 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             if (inlineKey == searchState.shownKey && searchState.phase is SearchPhase.Done) return@LaunchedEffect
             searchState.phase = SearchPhase.Loading
             val inlineResults = withContext(Dispatchers.IO) {
-                val base = io.github.ravindren_sm.openstream.data.SavedSearch.fromFilters("_inline", f).copy(yearFrom = f.yearFrom)
-                val res = savedRunner.run(base)
-                val adultIds = (moviesState.categories + showsState.categories).filter { CategoryRules.isAdult(PortalText.decodeEntities(it.title)) }.mapTo(HashSet()) { it.id }
-                val items = res.items.filter { (profile?.showAdultCategories == true || it.categoryId !in adultIds) && effectivePolicy.passes(it) && io.github.ravindren_sm.openstream.data.FilterRules.passes(it, f) }
-                val movies = io.github.ravindren_sm.openstream.data.TitleMerge.group(items.filter { !it.isSeries })
-                val shows = io.github.ravindren_sm.openstream.data.TitleMerge.group(items.filter { it.isSeries })
-                io.github.ravindren_sm.openstream.data.SearchResults(movies = movies, shows = shows, channels = emptyList())
+                val allowed = effectivePolicy.allowedCategoryIds
+                if (allowed != null && allowed.isEmpty()) {
+                    io.github.ravindren_sm.openstream.data.SearchResults(emptyList(), emptyList(), emptyList(), note = "No categories are allowed for this profile.")
+                } else {
+                    val base = io.github.ravindren_sm.openstream.data.SavedSearch.fromFilters("_inline", f).copy(yearFrom = f.yearFrom)
+                    val res = savedRunner.run(base, policy = effectivePolicy)
+                    val adultIds = (moviesState.categories + showsState.categories).filter { CategoryRules.isAdult(PortalText.decodeEntities(it.title)) }.mapTo(HashSet()) { it.id }
+                    val items = res.items.filter { (!isKids && profile?.showAdultCategories == true || it.categoryId !in adultIds) && effectivePolicy.passes(it) && io.github.ravindren_sm.openstream.data.FilterRules.passes(it, f) }
+                    val movies = io.github.ravindren_sm.openstream.data.TitleMerge.group(items.filter { !it.isSeries })
+                    val shows = io.github.ravindren_sm.openstream.data.TitleMerge.group(items.filter { it.isSeries })
+                    io.github.ravindren_sm.openstream.data.SearchResults(movies = movies, shows = shows, channels = emptyList())
+                }
             }
             searchState.shown = inlineResults; searchState.shownKey = inlineKey; searchState.phase = SearchPhase.Done(inlineResults)
         }
@@ -532,16 +720,16 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
         val sel = savedList.firstOrNull { it.id == savedSelectedId }
         if (sel == null) { savedResults = null; return@LaunchedEffect }
         savedLoading = true
-        val res = withContext(Dispatchers.IO) { savedRunner.run(sel) }
+        val res = withContext(Dispatchers.IO) { savedRunner.run(sel, policy = effectivePolicy) }
         // The same rules as the browse screens: adult categories only for a profile that shows them, and the profile's rating policy.
         val adultIds = (moviesState.categories + showsState.categories).filter { CategoryRules.isAdult(io.github.ravindren_sm.openstream.provider.PortalText.decodeEntities(it.title)) }.mapTo(HashSet()) { it.id }
-        val items = res.items.filter { (profile?.showAdultCategories == true || it.categoryId !in adultIds) && effectivePolicy.passes(it) }
+        val items = res.items.filter { (profile?.showAdultCategories == true && !isKids || it.categoryId !in adultIds) && effectivePolicy.passes(it) }
         savedResults = io.github.ravindren_sm.openstream.ui.screens.SavedResults(items, if (items.size == res.items.size) res.total else items.size)
         savedLoading = false
     }
     var indexTick by remember { mutableIntStateOf(0) }
     // The profile's content filter (rating floor), kept per profile on the device, and the on-device copy of the catalog.
-    val indexedTitles = remember { IndexedTitles(db.catalogIndex(), enricher = tagEnricher) }
+    val indexedTitles = remember(effectiveDb, tagEnricher) { IndexedTitles(effectiveDb.catalogIndex(), enricher = tagEnricher) }
     val hydrator = remember(portalEpoch) { VodHydrator(session) }
     androidx.compose.runtime.SideEffect {
         for (st in listOf(moviesState, showsState)) { st.indexed = indexedTitles; st.enricher = tagEnricher::enrich; st.ready = { id -> id in indexer.readyCategories } }
@@ -551,14 +739,15 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     // The saved search defaults, when this profile asked for them everywhere.
     val defaultScope = if (applyDefaultsEverywhere) searchState.defaultFilters?.takeIf { it.isActive }?.let(::DefaultScope) else null
     // The live groups the viewer may see (the set the TV Guide offers): the Sports rail and the NFL search use these.
-    val visibleGenres = liveState.allGenres.filter { g -> liveState.genres.any { it.id == g.id } && (defaultScope?.groupAllowed(g) ?: true) }
+    val visibleGenres = liveState.allGenres.filter { g -> liveState.genres.any { it.id == g.id } && g.id !in hiddenLiveIds && (defaultScope?.groupAllowed(g) ?: true) }
 
     // The games search runs in the background, at most once an hour, so Sports has games ready when opened. Never while
     // something plays (a stream request must not wait behind guide requests), never on a Kids profile, and only while the app
     // is on screen: in the background (another IPTV app open, the stick asleep) it would be a second session on the account.
-    val lifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
     val appOnScreen = lifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-    val playing = stack.current.route == Route.LIVE_PLAYER || stack.current.route == Route.VOD_PLAYER
+    val playing = stack.current.route == Route.LIVE_PLAYER || stack.current.route == Route.VOD_PLAYER || stack.current.route == Route.MULTI_VIEW
     val nflGenres by androidx.compose.runtime.rememberUpdatedState(visibleGenres)
     LaunchedEffect(connected, playing, appOnScreen, isKids, portalEpoch) {
         if (!connected || playing || !appOnScreen || isKids) return@LaunchedEffect
@@ -573,17 +762,40 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             delay(60_000)
         }
     }
+    // 15-second sports reminder ticker.
+    LaunchedEffect(profileId, reminders, isKids) {
+        if (profileId <= 0L || isKids) {
+            dueReminder = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            dueReminder = SportsReminderLogic.dueReminders(reminders, nowSecProvider()).firstOrNull()
+            delay(15_000L)
+        }
+    }
+    // Mini-player lifecycle, route, and portal-epoch release rules.
+    LaunchedEffect(stack.current.route) { miniPlayer.onRouteChanged(stack.current.route) }
+    LaunchedEffect(portalEpoch) { miniPlayer.onPortalEpochChanged(portalEpoch) }
+    DisposableEffect(lifecycleOwner, miniPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                miniPlayer.onLifecycleStop()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(defaultScope?.summary(), moviesState, showsState, liveState, profile?.showAdultCategories) {
         moviesState.applyScope(defaultScope); showsState.applyScope(defaultScope)
         liveState.applyGroupFilter { g -> (profile?.showAdultCategories == true || !CategoryRules.isAdult(io.github.ravindren_sm.openstream.provider.PortalText.decodeEntities(g.title))) && (defaultScope?.groupAllowed(g) ?: true) }
     }
     val canIndex = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     androidx.compose.runtime.SideEffect {
-        canIndex.set(connected && stack.current.route !in setOf(Route.LIVE_PLAYER, Route.VOD_PLAYER, Route.SETUP) && searchState.phase !is SearchPhase.Loading)
+        canIndex.set(connected && stack.current.route !in setOf(Route.LIVE_PLAYER, Route.VOD_PLAYER, Route.MULTI_VIEW, Route.SETUP) && searchState.phase !is SearchPhase.Loading)
         searchState.index = indexer.status
     }
     val canTag = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-    androidx.compose.runtime.SideEffect { canTag.set(stack.current.route !in setOf(Route.LIVE_PLAYER, Route.VOD_PLAYER, Route.SETUP)) }
+    androidx.compose.runtime.SideEffect { canTag.set(stack.current.route !in setOf(Route.LIVE_PLAYER, Route.VOD_PLAYER, Route.MULTI_VIEW, Route.SETUP)) }
     LaunchedEffect(tagger, tagTick) { if (tagKey != null && tagPrefs.getBoolean("tagging_on", false)) withContext(Dispatchers.IO) { tagger.run { canTag.get() } } }
     // While the title index is building keep this window awake, or the screensaver would stop the crawl (the app releases its
     // portal session when it is not in front). A flag on this app's own window: no device setting changes.
@@ -595,18 +807,38 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     // Suggestions follow the typed text only. Once a query has a list it stays put while the viewer moves through it, even if the
     // title index or the channel list grows in the background (that used to reorder the rows under the viewer's focus).
     var suggestedFor by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(searchState.query, favorites.all, channelsWarm, indexer.status.titles / 500, profileId, onSearchRoute) {
+    LaunchedEffect(searchState.query, favorites.all, channelsWarm, indexer.status.titles / 500, profileId, onSearchRoute, effectivePolicy) {
         if (!onSearchRoute) return@LaunchedEffect
-        val key = "$profileId\u0001${searchState.query}"
+        val key = "$profileId\u0001${searchState.query}\u0001${effectivePolicy.hashCode()}"
         if (key == suggestedFor && searchState.suggestions.isNotEmpty()) return@LaunchedEffect
         delay(120)
-        searchState.suggestions = withContext(Dispatchers.IO) { searchSources.suggestions(profileId, searchState.query, effectivePolicy.kids) }
+        searchState.suggestions = withContext(Dispatchers.IO) { searchSources.suggestions(profileId, searchState.query, effectivePolicy) }
         suggestedFor = key
     }
     // A picker for the versions of a title opened from Search, and which versions the open page has.
     var pickerOpen by remember { mutableStateOf(false) }
     var autoPlayNext by remember { mutableStateOf(searchPrefs.getBoolean("autoplay_next", true)) }
     var detailVersions: List<VodItem> by remember { mutableStateOf(emptyList()) }
+
+    fun openMultiView(channel: LiveChannel, channelList: List<LiveChannel>) {
+        if (isKids) return
+        miniPlayer.stop()
+        multiViewLeft = channel
+        multiViewChannels = channelList.ifEmpty { liveState.channels.items }
+        stack = stack.navigate(Route.MULTI_VIEW, emptyMap(), currentFocusId = memory.focusedId)
+    }
+
+    fun toggleReminder(channel: LiveChannel, programme: EpgProgramme) {
+        if (profileId <= 0L) return
+        val rid = SportsReminderLogic.reminderId(channel.id, programme.startSec)
+        shellScope.launch {
+            withContext(Dispatchers.IO) {
+                if (rid in reminderIds) repo.removeReminder(profileId, rid)
+                else repo.upsertReminder(SportsReminderLogic.createEntity(profileId, channel, programme))
+            }
+            reminders = withContext(Dispatchers.IO) { repo.activeReminders(profileId) }
+        }
+    }
 
     BackHandler {
         if (memory.justFinishedEditing()) return@BackHandler    // that Back closed a keyboard
@@ -625,28 +857,62 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                 notice = notice,
                 onSaved = { settings -> session.configure(settings); portalUrl = settings.portalUrl; portalEpoch++; stack = NavStack.start(Route.HOME) },
                 onSkip = { stack = NavStack.start(Route.HOME) },
+                companionPort = companionPort,
+                verifyPortal = verifyPortal,
+                onCompanionServerChange = onCompanionServerChange,
             )
         } else if (stack.current.route == Route.LIVE_PLAYER) {
             // Full screen: no tab bar or status line over the video (a focused tab would leave on Select).
             val index = stack.current.params["item"]?.toIntOrNull() ?: -1
             val fromFavorites = stack.current.params["src"] == "fav"
             val from = stack.current.params["from"]
-            LivePlayerScreen(
-                channels = (if (fromFavorites) favPlayer else null) ?: liveState.channels, startIndex = index, playback = livePlayback, memory = memory, guide = guideLoader,
-                findVersions = searchCatalog::versionsOf,
-                onChannelChanged = { i ->
-                    // Back should land on the channel being watched, with its row on screen.
-                    if (fromFavorites) {
-                        stack = stack.withPreviousFocus(when (from) { "home" -> homeFavChannelFocusId(i); "search" -> searchChannelFocusId(i); "guide" -> guideRowFocusId(i); "sports" -> sportsRowFocusId(i); "homepin" -> homePinFocusId(stack.current.params["row"]?.toIntOrNull() ?: 0, i); else -> favChannelFocusId(i) })
-                    } else {
-                        stack = stack.withPreviousFocus(channelFocusId(i))
-                        liveState.channelListState.requestScrollToItem(maxOf(i - 3, 0))
-                    }
-                },
-            )
+            val activePlayerChannels = (if (fromFavorites) favPlayer else null) ?: liveState.channels
+            key(index, activePlayerChannels, livePlayerLaunchToken) {
+                LivePlayerScreen(
+                    channels = activePlayerChannels, startIndex = index, playback = livePlayback, memory = memory, guide = guideLoader,
+                    findVersions = searchCatalog::versionsOf,
+                    onChannelChanged = { i ->
+                        // Back should land on the channel being watched, with its row on screen.
+                        if (fromFavorites) {
+                            stack = stack.withPreviousFocus(when (from) { "home" -> homeFavChannelFocusId(i); "search" -> searchChannelFocusId(i); "guide" -> guideRowFocusId(i); "sports" -> sportsRowFocusId(i); "homepin" -> homePinFocusId(stack.current.params["row"]?.toIntOrNull() ?: 0, i); "live" -> channelFocusId(i); else -> favChannelFocusId(i) })
+                        } else {
+                            stack = stack.withPreviousFocus(channelFocusId(i))
+                            liveState.channelListState.requestScrollToItem(maxOf(i - 3, 0))
+                        }
+                    },
+                    miniPlayer = if (isKids) null else miniPlayer,
+                    onMinimizeToMiniPlayer = if (isKids) null else ({
+                        val prev = stack.goBack()
+                        stack = prev ?: NavStack.start(Route.LIVE_TV)
+                    }),
+                    onOpenMultiView = if (isKids) null else ({ ch -> openMultiView(ch, activePlayerChannels.items) }),
+                    trackPrefs = trackPrefs,
+                    healthRegistry = healthRegistry,
+                    fallbackCandidates = liveFallbackCandidates,
+                    sleepTimer = sleepTimer,
+                )
+            }
+        } else if (stack.current.route == Route.MULTI_VIEW) {
+            val left = multiViewLeft ?: liveState.channels.items.firstOrNull()
+            if (isKids || left == null) {
+                UnavailableScreen(message = if (isKids) "Multi-view is not available in Kids profiles." else "No channel available for Multi-view.")
+            } else {
+                MultiViewScreen(
+                    initialLeft = left,
+                    channels = multiViewChannels.ifEmpty { liveState.channels.items },
+                    playback = livePlayback,
+                    memory = memory,
+                    onBack = {
+                        val previous = stack.goBack()
+                        if (previous == null) onExit() else stack = previous
+                    },
+                )
+            }
         } else if (stack.current.route == Route.VOD_PLAYER) {
             val target: PlayTarget? = if (playOverride != null) {
                 playOverride
+            } else if (stack.current.params["play"] == "catchup") {
+                catchUpTarget
             } else if (stack.current.params["play"] == "history") {
                 historyTarget
             } else if (stack.current.params["play"] == "episode") {
@@ -669,7 +935,11 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                     if (below == Route.SHOW_DETAIL && page != null && key != null && key.first == page.show.id) {
                         page.showPlayed(key.second, key.third)?.let { stack = stack.withPreviousFocus(it) }
                     }
-                })
+                },
+                catchUpPlayback = catchUpPlayback,
+                trackPrefs = trackPrefs,
+                sleepTimer = sleepTimer,
+            )
         } else {
             TopNavBar(
                 activeTab = topTab,
@@ -679,7 +949,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                     if (tab == Route.SETTINGS && isKids) withPin("Enter the PIN to open Settings") { stack = stack.resetToTab(tab) }
                     else stack = stack.resetToTab(tab)
                 },
-                tabs = if (isKids) Route.TABS.filter { it != Route.LIVE_TV && it != Route.TV_GUIDE && it != Route.SPORTS && it != Route.SAVED } else Route.TABS,
+                tabs = KidsRoutes.tabs(isKids),
             )
             androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxSize()) {
             if (stack.current.route == Route.HOME) {
@@ -697,24 +967,28 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                         }
                     },
                     onOpenPinnedChannel = { r, list, i ->
+                        liveFallbackCandidates = emptyList()
                         favPlayer = PagedChannels.fixed(list)
-                        stack = stack.navigate(Route.LIVE_PLAYER, mapOf("item" to "$i", "src" to "fav", "from" to "homepin", "row" to "$r"), currentFocusId = memory.focusedId)
+                        openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "homepin", "row" to "$r"))
                     },
                     favoriteChannels = favorites.channels(),
                     onRemoveFavoriteChannel = { f -> favorites.toggle(f.kind, f.refId, f.name, f.posterUri, f) },
                     onOpenFavoriteChannel = { i ->
+                        liveFallbackCandidates = emptyList()
                         favPlayer = PagedChannels.fixed(favorites.channels().map(FavoriteItems::toChannel))
-                        stack = stack.navigate(Route.LIVE_PLAYER, mapOf("item" to "$i", "src" to "fav", "from" to "home"), currentFocusId = memory.focusedId)
+                        openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "home"))
                     },
                     onTileAction = { tile, action ->
                         tileScope.launch {
-                            withContext(Dispatchers.IO) {
-                                when (action) {
-                                    TileAction.REMOVE -> { repo.forget(profileId, tile.resumeKey); resumeStore.clear(tile.resumeKey) }
-                                    TileAction.TOGGLE_WATCHED -> { repo.setWatched(profileId, tile.resumeKey, !tile.completed); resumeStore.clear(tile.resumeKey) }
-                                }
-                            }
-                            loadTiles()
+                            handleHomeTileAction(
+                                tile = tile,
+                                action = action,
+                                profileId = profileId,
+                                repo = repo,
+                                resumeStore = resumeStore,
+                                upNextResolver = upNextResolver,
+                                reloadTiles = ::loadTiles,
+                            )
                         }
                     },
                     onResume = { tile ->
@@ -724,7 +998,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                             file, if (tile.subtitle != null) "${tile.title}: ${tile.subtitle}" else tile.title, tile.resumeKey,
                             kind = tile.kind, titleId = tile.titleId, subtitle = tile.subtitle, posterUri = tile.posterUri, historyTitle = tile.title,
                         )
-                        stack = stack.navigate(Route.VOD_PLAYER, mapOf("play" to "history"), currentFocusId = memory.focusedId)
+                        openVodPlayer(mapOf("play" to "history"))
                     },
                     onDoor = { route -> stack = stack.enterTab(route).let { s -> memory.focusedId?.let(s::withPreviousFocus) ?: s } },   // Back returns to the button used, not the tab
                     liveAllowed = !isKids,
@@ -733,13 +1007,29 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                         savedSelectedId = s.id
                         stack = stack.enterTab(Route.SAVED).let { st -> memory.focusedId?.let(st::withPreviousFocus) ?: st }   // Back returns to the tile used
                     },
+                    pinnedCustomGroups = pinnedCustomGroups,
+                    onOpenCustomGroupChannel = { _, list, i ->
+                        liveFallbackCandidates = emptyList()
+                        favPlayer = PagedChannels.fixed(list)
+                        openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "home"))
+                    },
                 )
             } else if (stack.current.route == Route.MOVIES || stack.current.route == Route.SHOWS) {
                 val browse = if (stack.current.route == Route.SHOWS) showsState else moviesState
+                val kindKey = if (browse.kind == VodKind.SHOWS) PinKinds.SHOWS else PinKinds.MOVIES
                 VodBrowseScreen(
                     state = browse, connected = connected, portalUrl = portalUrl, memory = memory, isFavorite = favorites::isVod,
-                    isPinned = { c -> pins.any { it.kind == (if (browse.kind == VodKind.SHOWS) PinKinds.SHOWS else PinKinds.MOVIES) && it.categoryId == c.id } },
-                    onTogglePin = { c -> togglePin(if (browse.kind == VodKind.SHOWS) PinKinds.SHOWS else PinKinds.MOVIES, c.id, c.title) },
+                    isPinned = { c -> pins.any { it.kind == kindKey && it.categoryId == c.id } },
+                    onTogglePin = { c -> togglePin(kindKey, c.id, c.title) },
+                    hiddenCategoryIds = if (browse.kind == VodKind.SHOWS) hiddenShowIds else hiddenMovieIds,
+                    onHideCategory = { c ->
+                        if (profileId > 0L) {
+                            shellScope.launch {
+                                withContext(Dispatchers.IO) { repo.hideCategory(profileId, kindKey, c.id, PortalText.decodeEntities(c.title)) }
+                                hiddenCategories = withContext(Dispatchers.IO) { repo.hiddenCategories(profileId) }
+                            }
+                        }
+                    },
                     onOpen = { index, entry ->
                         // The portal keeps shows among the movies: the title's own flag decides which page opens.
                         val focusId = titleFocusId(index)
@@ -770,7 +1060,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                     onShowVersions = if (movieVersions.size > 1) ({ pickerOpen = true }) else null, versionCount = movieVersions.size,
                     favorite = movie?.let(favorites::isVod) ?: false,
                     onToggleFavorite = { movie?.let(favorites::toggleVod) },
-                    onPlay = { stack = stack.navigate(Route.VOD_PLAYER, stack.current.params, currentFocusId = memory.focusedId) },
+                    onPlay = { openVodPlayer(stack.current.params) },
                     // Down from the tab bar comes back to Play, not to whichever button sits under the tab.
                     modifier = Modifier.enterAt(memory, setOf(FocusDirection.Down)) { DETAIL_PLAY_ID },
                 )
@@ -780,13 +1070,44 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                     UnavailableScreen()
                 } else {
                     val showVersions = if (detailVersions.any { it.id == detail.show.id }) detailVersions else emptyList()
+                    LaunchedEffect(profileId, detail.show.id, showHistoryTick) {
+                        showCompletedKeys = if (profileId > 0L) {
+                            withContext(Dispatchers.IO) {
+                                repo.historyForTitle(profileId, detail.show.id).filter { it.completed }.mapTo(HashSet()) { it.resumeKey }
+                            }
+                        } else emptySet()
+                    }
                     ShowDetailScreen(
                         state = detail, connected = connected, portalUrl = portalUrl, resume = resumeStore, memory = memory,
                         onShowVersions = if (showVersions.size > 1) ({ pickerOpen = true }) else null, versionCount = showVersions.size,
                         favorite = favorites.isVod(detail.show), onToggleFavorite = { favorites.toggleVod(detail.show) },
+                        completedKeys = showCompletedKeys,
+                        onToggleEpisodeWatched = { ep, watched ->
+                            val season = detail.seasons.getOrNull(detail.selectedSeason)
+                            if (season != null && profileId > 0L) {
+                                shellScope.launch {
+                                    withContext(Dispatchers.IO) { repo.markEpisodeWatched(profileId, detail.show, season, ep, watched) }
+                                    upNextResolver.invalidateShow(profileId, detail.show.id)
+                                    showHistoryTick++
+                                }
+                            }
+                        },
+                        onToggleSeasonWatched = { season, episodes, watched ->
+                            if (profileId > 0L) {
+                                shellScope.launch {
+                                    withContext(Dispatchers.IO) { repo.markSeasonWatched(profileId, detail.show, season, episodes, watched) }
+                                    upNextResolver.invalidateShow(profileId, detail.show.id)
+                                    showHistoryTick++
+                                }
+                            }
+                        },
+                        onResumeNext = { target, returnFocusId ->
+                            detail.playTarget = target
+                            openVodPlayer(mapOf("play" to "episode"), returnFocusId = returnFocusId)
+                        },
                         onPlay = { target, returnFocusId ->
                             detail.playTarget = target
-                            stack = stack.navigate(Route.VOD_PLAYER, mapOf("play" to "episode"), currentFocusId = returnFocusId)
+                            openVodPlayer(mapOf("play" to "episode"), returnFocusId = returnFocusId)
                         },
                         modifier = Modifier.enterAt(memory, setOf(FocusDirection.Down)) { SHOW_PLAY_ID },
                     )
@@ -794,9 +1115,16 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             } else if (stack.current.route == Route.FAVORITES) {
                 FavoritesScreen(
                     favorites = favorites, portalUrl = portalUrl, memory = memory,
+                    healthRegistry = healthRegistry,
                     onOpenChannel = { i ->
+                        liveFallbackCandidates = emptyList()
                         favPlayer = PagedChannels.fixed(favorites.channels().map(FavoriteItems::toChannel))
-                        stack = stack.navigate(Route.LIVE_PLAYER, mapOf("item" to "$i", "src" to "fav", "from" to "tab"), currentFocusId = memory.focusedId)
+                        openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "tab"))
+                    },
+                    onOpenChannelGroup = { group, groups, i ->
+                        liveFallbackCandidates = group.feeds
+                        favPlayer = PagedChannels.fixed(groups.map { it.best })
+                        openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "tab"))
                     },
                     onOpenTitle = { f ->
                         val item = FavoriteItems.toVod(f)
@@ -810,65 +1138,107 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                         }
                     },
                     onRemove = { f -> favorites.toggle(f.kind, f.refId, f.name, f.posterUri, f) },
+                    onRemoveChannelGroup = { feeds -> favorites.removeChannelGroup(feeds) },
                 )
             } else if (stack.current.route == Route.SETTINGS) {
-                SettingsScreen(
+                AppShellSettingsRoute(
                     memory = memory,
-                    model = SettingsModel(
-                        portalStatus = when (val st = session.status) {
-                            is SessionStatus.Ready -> "Connected" + (st.expiry?.let { " · account active until $it" } ?: "")
-                            SessionStatus.Connecting -> "Connecting…"
-                            SessionStatus.Degraded -> "Connection check failed; retrying"
-                            is SessionStatus.Failed -> st.message
-                            SessionStatus.Idle -> "Not connected"
-                        },
-                        index = indexer.status,
-                        defaultFilters = searchState.defaultFilters?.summary(),
-                        autoPlayNext = autoPlayNext,
-                        posterCacheMb = PosterLoader.cacheBytes() / (1024 * 1024),
-                        version = appVersion,
-                        updateStatus = updateStatus,
-                        onCheckUpdates = {
-                            updateStatus = io.github.ravindren_sm.openstream.data.UpdateStatus.Checking
-                            shellScope.launch { updateStatus = withContext(Dispatchers.IO) { updateChecker.check(force = true) } }
-                        },
-                        onChangePortal = { stack = NavStack.start(Route.SETUP) },
-                        onBuildIndex = { indexer.enable(); indexTick++ },
-                        onPauseIndex = { indexer.pause(); tileScopeForSearch.launch(Dispatchers.IO) { delay(300); indexer.refreshStatus() } },
-                        onClearIndex = { tileScopeForSearch.launch(Dispatchers.IO) { indexer.clear() } },
-                        onClearDefaultFilters = { searchPrefs.edit().remove("default_filters").apply(); searchState.defaultFilters = null },
-                        onClearRecentSearches = { tileScopeForSearch.launch(Dispatchers.IO) { repo.clearRecentSearches(profileId) } },
-                        onClearHistory = { tileScopeForSearch.launch(Dispatchers.IO) { repo.clearHistory(profileId); loadTiles() } },
-                        onClearFavorites = { tileScopeForSearch.launch(Dispatchers.IO) { repo.clearFavorites(profileId); favorites.reload() } },
-                        onToggleAutoPlay = { autoPlayNext = !autoPlayNext; searchPrefs.edit().putBoolean("autoplay_next", autoPlayNext).apply() },
-                        onClearPosterCache = { PosterLoader.clearCache() },
-                        contentPolicy = contentPolicy,
-                        onSetMinRating = { v -> contentPolicy = contentPolicy.copy(minRating = v).also { policyStore.save(profileId, it) } },
-                        orderByStats = orderByStats, statsSummary = statsSummary,
-                        onToggleOrderByStats = { orderByStats = !orderByStats; policyStore.setFlag(profileId, "order_by_stats", orderByStats) },
-                        onResetStats = { tileScopeForSearch.launch(Dispatchers.IO) { repo.clearStats(profileId); statsTick++ } },
-                        applyDefaultsEverywhere = applyDefaultsEverywhere,
-                        defaultsSummary = searchState.defaultFilters?.summary()?.ifEmpty { null } ?: "None saved (set them in Search, Save as default)",
-                        onToggleApplyDefaults = { applyDefaultsEverywhere = !applyDefaultsEverywhere; policyStore.setFlag(profileId, "apply_defaults", applyDefaultsEverywhere) },
-                        profileSummary = profile?.let { "${it.name} (${if (it.isKids) "Kids" else "Adult"})" } ?: "No profile",
-                        onSwitchProfile = { profileOverlay = ProfileOverlay.Pick(required = false, returnFocusId = memory.focusedId) },
-                        onManageProfiles = { val returnId = memory.focusedId; withPin("Enter the PIN to manage profiles") { profileOverlay = ProfileOverlay.Manage(returnFocusId = returnId) } },
-                        tagStatus = tagger.status,
-                        onSetTagKey = { tagKeyDialog = true },
-                        onToggleTagging = { tagPrefs.edit().putBoolean("tagging_on", !tagPrefs.getBoolean("tagging_on", false)).apply(); tagTick++ },
-                        onClearTags = { shellScope.launch(Dispatchers.IO) { tagPrefs.edit().putBoolean("tagging_on", false).apply(); tagKeyStore.clear(); db.titleTags().clear(); tagKey = null; tagTick++ } },
-                        imdbWithId = imdbCounts.first, imdbScored = imdbCounts.second, imdbBusy = imdbBusy, imdbMessage = imdbMessage,
-                        onDownloadImdb = {
-                            imdbBusy = true; imdbMessage = null
-                            shellScope.launch(Dispatchers.IO) {
-                                val result = ImdbRatingsLoader(db.titleTags()).load()
-                                imdbMessage = when (result) { is ImdbResult.Done -> null; is ImdbResult.Failed -> result.message }
-                                imdbBusy = false
+                    sessionStatus = session.status,
+                    indexStatus = indexer.status,
+                    defaultFilters = searchState.defaultFilters?.summary(),
+                    autoPlayNext = autoPlayNext,
+                    version = appVersion,
+                    updateStatus = updateStatus,
+                    onCheckUpdates = {
+                        updateStatus = UpdateStatus.Checking
+                        updateInstallMessage = null
+                        shellScope.launch { updateStatus = withContext(Dispatchers.IO) { effectiveUpdateChecker.check(force = true) } }
+                    },
+                    onChangePortal = { stack = NavStack.start(Route.SETUP) },
+                    onBuildIndex = { indexer.enable(); indexTick++ },
+                    onPauseIndex = { indexer.pause(); tileScopeForSearch.launch(Dispatchers.IO) { delay(300); indexer.refreshStatus() } },
+                    onClearIndex = { tileScopeForSearch.launch(Dispatchers.IO) { indexer.clear() } },
+                    onClearDefaultFilters = { searchPrefs.edit().remove("default_filters").apply(); searchState.defaultFilters = null },
+                    onClearRecentSearches = { tileScopeForSearch.launch(Dispatchers.IO) { repo.clearRecentSearches(profileId) } },
+                    onClearHistory = { tileScopeForSearch.launch(Dispatchers.IO) { repo.clearHistory(profileId); upNextResolver.clearCache(); showHistoryTick++; loadTiles() } },
+                    onClearFavorites = { tileScopeForSearch.launch(Dispatchers.IO) { repo.clearFavorites(profileId); favorites.reload() } },
+                    onToggleAutoPlay = { autoPlayNext = !autoPlayNext; searchPrefs.edit().putBoolean("autoplay_next", autoPlayNext).apply() },
+                    contentPolicy = contentPolicy,
+                    onSetMinRating = { v -> contentPolicy = contentPolicy.copy(minRating = v).also { policyStore.save(profileId, it) } },
+                    orderByStats = orderByStats,
+                    statsSummary = statsSummary,
+                    onToggleOrderByStats = { orderByStats = !orderByStats; policyStore.setFlag(profileId, "order_by_stats", orderByStats) },
+                    onResetStats = { tileScopeForSearch.launch(Dispatchers.IO) { repo.clearStats(profileId); statsTick++ } },
+                    applyDefaultsEverywhere = applyDefaultsEverywhere,
+                    defaultsSummary = searchState.defaultFilters?.summary()?.ifEmpty { null } ?: "None saved (set them in Search, Save as default)",
+                    onToggleApplyDefaults = { applyDefaultsEverywhere = !applyDefaultsEverywhere; policyStore.setFlag(profileId, "apply_defaults", applyDefaultsEverywhere) },
+                    profileSummary = profile?.let { "${it.name} (${if (it.isKids) "Kids" else "Adult"})" } ?: "No profile",
+                    onSwitchProfile = { profileOverlay = ProfileOverlay.Pick(required = false, returnFocusId = memory.focusedId) },
+                    onManageProfiles = { val returnId = memory.focusedId; withPin("Enter the PIN to manage profiles") { profileOverlay = ProfileOverlay.Manage(returnFocusId = returnId) } },
+                    tagStatus = tagger.status,
+                    onSetTagKey = { tagKeyDialog = true },
+                    onToggleTagging = { tagPrefs.edit().putBoolean("tagging_on", !tagPrefs.getBoolean("tagging_on", false)).apply(); tagTick++ },
+                    onClearTags = { shellScope.launch(Dispatchers.IO) { tagPrefs.edit().putBoolean("tagging_on", false).apply(); tagKeyStore.clear(); effectiveDb.titleTags().clear(); tagKey = null; tagTick++ } },
+                    imdbCounts = imdbCounts,
+                    imdbBusy = imdbBusy,
+                    imdbMessage = imdbMessage,
+                    onDownloadImdb = {
+                        imdbBusy = true; imdbMessage = null
+                        shellScope.launch(Dispatchers.IO) {
+                            val result = ImdbRatingsLoader(effectiveDb.titleTags()).load()
+                            imdbMessage = when (result) { is ImdbResult.Done -> null; is ImdbResult.Failed -> result.message }
+                            imdbBusy = false
+                        }
+                    },
+                    onClearImdb = { shellScope.launch(Dispatchers.IO) { effectiveDb.titleTags().forgetImdbScores(); tagTick++ } },
+                    onToggleHideUnrated = { contentPolicy = contentPolicy.copy(hideUnrated = !contentPolicy.hideUnrated).also { policyStore.save(profileId, it) } },
+                    hiddenCategories = hiddenCategories,
+                    onUnhideCategory = { cat ->
+                        shellScope.launch {
+                            withContext(Dispatchers.IO) { repo.unhideCategory(profileId, cat.kind, cat.categoryId) }
+                            hiddenCategories = withContext(Dispatchers.IO) { repo.hiddenCategories(profileId) }
+                        }
+                    },
+                    onExportBackup = { backupDialogMode = BackupDialogMode.EXPORT },
+                    onRestoreBackup = { backupDialogMode = BackupDialogMode.RESTORE },
+                    onInstallUpdate = if ((updateStatus as? UpdateStatus.Available)?.apkUrl != null) ({
+                        val avail = updateStatus as? UpdateStatus.Available
+                        if (avail?.apkUrl != null && !updateDownloading) {
+                            updateDownloading = true
+                            updateDownloadProgress = "Starting download…"
+                            updateInstallMessage = null
+                            shellScope.launch {
+                                val destDir = java.io.File(appContext.cacheDir, "updates")
+                                var lastPct = -1L
+                                val dl = withContext(Dispatchers.IO) {
+                                    effectiveUpdateChecker.downloadApk(avail.toUpdateInfo(), destDir) { read, total ->
+                                        val pct = if (total > 0L) (read * 100L / total).coerceIn(0L, 100L) else -1L
+                                        if (pct != lastPct && (pct < 0 || pct % 10L == 0L || pct == 100L)) {
+                                            lastPct = pct
+                                            val msg = if (pct >= 0L) "Downloading update ($pct%)…" else "Downloading update…"
+                                            shellScope.launch(Dispatchers.Main) { updateDownloadProgress = msg }
+                                        }
+                                    }
+                                }
+                                updateDownloading = false
+                                updateDownloadProgress = null
+                                when (dl) {
+                                    is DownloadResult.Failed -> updateInstallMessage = dl.message
+                                    is DownloadResult.Ready -> {
+                                        updateInstallMessage = when (val res = onInstallApk(appContext, dl.file)) {
+                                            is InstallLaunchResult.LaunchedInstaller -> "Opening package installer…"
+                                            is InstallLaunchResult.RequestedUnknownSources ->
+                                                "Allow installing apps from Cindercast, then press Install update again."
+                                            is InstallLaunchResult.Failed -> res.message
+                                        }
+                                    }
+                                }
                             }
-                        },
-                        onClearImdb = { shellScope.launch(Dispatchers.IO) { db.titleTags().forgetImdbScores(); tagTick++ } },
-                        onToggleHideUnrated = { contentPolicy = contentPolicy.copy(hideUnrated = !contentPolicy.hideUnrated).also { policyStore.save(profileId, it) } },
-                    ),
+                        }
+                    }) else null,
+                    updateDownloading = updateDownloading,
+                    updateDownloadProgress = updateDownloadProgress,
+                    updateInstallMessage = updateInstallMessage,
                 )
             } else if (stack.current.route == Route.SPORTS) {
                 // The groups the viewer may see (the same set the TV Guide offers), and the movie and show categories.
@@ -885,9 +1255,13 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                     state = sportsState, entries = entries, allGenres = visibleGenres,
                     loading = !liveState.genresLoaded || !moviesState.categoriesLoaded || !showsState.categoriesLoaded,
                     loader = guideLoader, playback = livePlayback, connected = connected, memory = memory,
+                    reminderIds = reminderIds,
+                    onToggleReminder = ::toggleReminder,
+                    hiddenCategoryIds = hiddenLiveIds + allHiddenVodIds,
                     onOpenChannel = { list, i ->
+                        liveFallbackCandidates = emptyList()
                         favPlayer = PagedChannels.fixed(list)
-                        stack = stack.navigate(Route.LIVE_PLAYER, mapOf("item" to "$i", "src" to "fav", "from" to "sports"), currentFocusId = memory.focusedId)
+                        openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "sports"))
                     },
                     onOpenOnDemand = { e ->
                         val browse = if (e.kind == VodKind.SHOWS) showsState else moviesState
@@ -910,17 +1284,34 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                             else PagedChannels { page -> liveCatalog.channels(id, page) })
                     },
                     onOpenChannel = { list, i ->
+                        liveFallbackCandidates = emptyList()
                         favPlayer = PagedChannels.fixed(list)
-                        stack = stack.navigate(Route.LIVE_PLAYER, mapOf("item" to "$i", "src" to "fav", "from" to "guide"), currentFocusId = memory.focusedId)
+                        openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "guide"))
                     },
+                    onOpenCatchUp = { ch, prog ->
+                        val target = CatchUpPlayback.playTarget(ch, prog)
+                        if (target != null) {
+                            catchUpTarget = target
+                            openVodPlayer(mapOf("play" to "catchup"))
+                        } else {
+                            shellNotice = "Catch-up playback is not available for this programme."
+                        }
+                    },
+                    reminderIds = reminderIds,
+                    onToggleReminder = ::toggleReminder,
+                    hiddenCategoryIds = hiddenLiveIds,
+                    miniPlayerActive = miniPlayer.isActive,
+                    onFocusMiniPlayer = { memory.tryFocus(MINI_PLAYER_EXPAND_ID) },
                 )
             } else if (stack.current.route == Route.SEARCH) {
                 SearchScreen(
                     state = searchState, portalUrl = portalUrl, memory = memory, connected = connected,
                     isFavoriteVod = favorites::isVod, isFavoriteChannel = favorites::isChannel,
+                    isKids = isKids,
                     onOpenChannel = { feeds ->
+                        liveFallbackCandidates = feeds
                         favPlayer = PagedChannels.fixed(feeds)
-                        stack = stack.navigate(Route.LIVE_PLAYER, mapOf("item" to "0", "src" to "fav", "from" to "search"), currentFocusId = memory.focusedId)
+                        openLivePlayer(mapOf("item" to "0", "src" to "fav", "from" to "search"))
                     },
                     onOpenMovie = { group ->
                         recordSearch(searchState.query)
@@ -969,36 +1360,92 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                     newId = savedStore::newId,
                 )
             } else if (stack.current.route == Route.LIVE_TV) {
-                LiveTvScreen(
-                    state = liveState,
+                AppShellLiveTvRoute(
+                    liveState = liveState,
                     connected = connected,
                     memory = memory,
-                    isFavorite = favorites::isChannel, onToggleFavorite = favorites::toggleChannel,
+                    favorites = favorites,
                     pinnedGenreId = pins.firstOrNull { it.kind == PinKinds.LIVE }?.categoryId,
                     onTogglePinGenre = { g -> togglePin(PinKinds.LIVE, g.id, g.title) },
-                    guide = guideLoader, playback = livePlayback, portalUrl = portalUrl,
+                    guideLoader = guideLoader,
+                    playback = if (miniPlayer.isActive) null else livePlayback,
+                    portalUrl = portalUrl,
+                    healthRegistry = healthRegistry,
                     onOpenChannel = { index, _ ->
-                        stack = stack.navigate(Route.LIVE_PLAYER, mapOf("item" to "$index"), currentFocusId = memory.focusedId)
+                        liveFallbackCandidates = emptyList()
+                        openLivePlayer(mapOf("item" to "$index"))
                     },
+                    onOpenChannelGroup = { group, groups, index ->
+                        liveFallbackCandidates = group.feeds
+                        favPlayer = PagedChannels.fixed(groups.map { it.best })
+                        openLivePlayer(mapOf("item" to "$index", "src" to "fav", "from" to "live"))
+                    },
+                    onOpenMultiView = if (isKids) null else ({ ch -> openMultiView(ch, liveState.channels.items) }),
+                    hiddenLiveIds = hiddenLiveIds,
+                    profileId = profileId,
+                    repo = repo,
+                    scope = shellScope,
+                    customGroups = customGroups,
+                    customGroupMembers = customGroupMembers,
+                    pinnedCustomGroupIds = pinnedCustomGroupIds,
+                    onTogglePinCustomGroup = { group -> togglePin(PIN_KIND_CUSTOM_GROUP, group.id.toString(), group.name) },
+                    onHiddenUpdated = { hiddenCategories = it },
+                    onCustomGroupsUpdated = { groups, members -> customGroups = groups; customGroupMembers = members },
+                    onReloadPins = { loadPins() },
+                    miniPlayerActive = miniPlayer.isActive,
+                    onFocusMiniPlayer = { memory.tryFocus(MINI_PLAYER_EXPAND_ID) },
                 )
             } else {
                 UnavailableScreen(message = "This screen is not available.")
             }
+
+            if (stack.current.route in setOf(Route.LIVE_TV, Route.TV_GUIDE) && miniPlayer.isActive) {
+                CornerMiniPlayer(
+                    controller = miniPlayer,
+                    memory = memory,
+                    onExpand = {
+                        val ch = miniPlayer.activeChannel
+                        val list = miniPlayer.sourceChannels.ifEmpty { listOfNotNull(ch) }
+                        val idx = miniPlayer.sourceIndex.takeIf { it in list.indices } ?: 0
+                        if (list.isNotEmpty()) {
+                            liveFallbackCandidates = emptyList()
+                            favPlayer = PagedChannels.fixed(list)
+                            val from = if (stack.current.route == Route.TV_GUIDE) "guide" else "live"
+                            openLivePlayer(
+                                mapOf("item" to "$idx", "src" to "fav", "from" to from),
+                            )
+                        }
+                    },
+                    onClose = {
+                        miniPlayer.stop()
+                        val fallbackId = if (stack.current.route == Route.TV_GUIDE) GUIDE_GROUP_ID else channelFocusId(0)
+                        memory.tryFocusFirst(fallbackId, LIVE_SORT_ID)
+                    },
+                    onExitFocus = {
+                        val primary = if (stack.current.route == Route.TV_GUIDE) GUIDE_MINI_PLAYER_ID else LIVE_MINI_PLAYER_ID
+                        val secondary = if (stack.current.route == Route.TV_GUIDE) GUIDE_GROUP_ID else channelFocusId(0)
+                        memory.tryFocusFirst(primary, secondary)
+                    },
+                    modifier = Modifier
+                        .align(if (stack.current.route == Route.LIVE_TV) Alignment.BottomEnd else Alignment.TopEnd)
+                        .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
+                )
+            }
             }
             // Connection state sits in its own strip below the screen content so it never overlaps the bottom row (e.g. Live TV groups).
-            if (stack.current.route !in setOf(Route.SETUP, Route.LIVE_PLAYER, Route.VOD_PLAYER)) {
+            if (stack.current.route !in setOf(Route.SETUP, Route.LIVE_PLAYER, Route.VOD_PLAYER, Route.MULTI_VIEW)) {
                 androidx.compose.foundation.layout.Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 ) {
                     SessionStatusLine(session.status)
-                    (updateStatus as? io.github.ravindren_sm.openstream.data.UpdateStatus.Available)?.let { avail ->
+                    (updateStatus as? UpdateStatus.Available)?.let { avail ->
                         androidx.tv.material3.Text(
                             "Update available: ${avail.version} on GitHub Releases",
-                            style = io.github.ravindren_sm.openstream.ui.theme.Tokens.Body,
-                            color = io.github.ravindren_sm.openstream.ui.theme.Tokens.AccentPrimary,
-                            modifier = Modifier.padding(end = io.github.ravindren_sm.openstream.ui.theme.Spacing.SafeHorizontal),
+                            style = Tokens.Body,
+                            color = Tokens.AccentPrimary,
+                            modifier = Modifier.padding(end = Spacing.SafeHorizontal),
                         )
                     }
                 }
@@ -1021,7 +1468,67 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             TextEntryDialog(
                 title = "Online tag service key", label = "Key", memory = memory,
                 note = "Paste your free key from themoviedb.org (Settings, API). The app then sends only title names and years to that site, one title at a time, and keeps what comes back on this device. The key is stored sealed and never shown again.",
-                onSave = { k -> tagKeyDialog = false; shellScope.launch(Dispatchers.IO) { tagKeyStore.save(k); tagKey = k; tagTick++ } }, onCancel = { tagKeyDialog = false },
+                companionMode = CompanionMode.TMDB,
+                companionPort = companionPort,
+                onCompanionServerChange = onCompanionServerChange,
+                onCompanionSubmitted = { k -> tagKeyDialog = false; shellScope.launch(Dispatchers.IO) { tagKeyStore.save(k); tagKey = k; tagTick++ } },
+                onSave = { k -> tagKeyDialog = false; shellScope.launch(Dispatchers.IO) { tagKeyStore.save(k); tagKey = k; tagTick++ } },
+                onCancel = { tagKeyDialog = false },
+            )
+        }
+        backupDialogMode?.let { mode ->
+            AppShellBackupOverlay(
+                mode = mode,
+                memory = memory,
+                storage = effectiveBackupStorage,
+                repo = repo,
+                store = store,
+                tagKeyStore = tagKeyStore,
+                policyStore = policyStore,
+                savedStore = savedStore,
+                trackPrefs = trackPrefs,
+                searchPrefs = searchPrefs,
+                liveGroupPrefs = liveGroupPrefs,
+                autoPlayNext = autoPlayNext,
+                profileId = profileId,
+                onApplied = { restored ->
+                    profiles = restored.profiles
+                    profileId = restored.targetProfile.id
+                    if (restored.targetProfile.isKids) {
+                        miniPlayer.stop()
+                        if (searchState.filters.scope == SearchScope.LIVE) {
+                            searchState.filters = searchState.filters.copy(scope = SearchScope.ALL)
+                        }
+                    }
+                    profilePrefs.edit().putLong("last_profile", restored.targetProfile.id).apply()
+                    contentPolicy = policyStore.load(restored.targetProfile.id)
+                    orderByStats = policyStore.flag(restored.targetProfile.id, "order_by_stats", true)
+                    applyDefaultsEverywhere = policyStore.flag(restored.targetProfile.id, "apply_defaults", false)
+                    autoPlayNext = searchPrefs.getBoolean("autoplay_next", true)
+                    searchState.defaultFilters = searchPrefs.getString("default_filters", null)?.let(SearchFilters::decode)?.takeIf { it.isActive }
+                    savedList = savedStore.list(restored.targetProfile.id)
+                    pins = restored.pins
+                    reminders = restored.extras.reminders
+                    hiddenCategories = restored.extras.hidden
+                    customGroups = restored.extras.customGroups
+                    customGroupMembers = restored.extras.customMembers
+                    kidsAllowed = restored.kidsAllowed
+                    pinIsSet = restored.pinIsSet
+                    upNextResolver.clearCache()
+                    restored.portalSettings?.let { ps ->
+                        session.configure(ps)
+                        portalUrl = ps.portalUrl
+                        portalEpoch++
+                    }
+                    restored.tmdbKey?.let { k ->
+                        tagKey = k
+                        tagTick++
+                    }
+                    statsTick++
+                    withContext(Dispatchers.IO) { favorites.reload() }
+                    loadTiles()
+                },
+                onClose = { backupDialogMode = null },
             )
         }
         when (val overlay = profileOverlay) {
@@ -1064,11 +1571,46 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                 onDone = { pinPrompt = null; prompt.onAuthorized() }, onCancel = { pinPrompt = null },
             )
         }
+        if (!isKids && dueReminder != null && backupDialogMode == null && !tagKeyDialog && pinPrompt == null && profileOverlay is ProfileOverlay.Closed) {
+            ReminderToastOverlay(
+                reminder = dueReminder,
+                memory = memory,
+                onSwitch = { r ->
+                    dueReminder = null
+                    shellScope.launch {
+                        withContext(Dispatchers.IO) { repo.markReminderTriggered(profileId, r.reminderId) }
+                        reminders = withContext(Dispatchers.IO) { repo.activeReminders(profileId) }
+                    }
+                    val ch = SportsReminderLogic.toLiveChannel(r)
+                    liveFallbackCandidates = emptyList()
+                    favPlayer = PagedChannels.fixed(listOf(ch))
+                    openLivePlayer(mapOf("item" to "0", "src" to "fav", "from" to "sports"))
+                },
+                onDismiss = { r ->
+                    dueReminder = null
+                    shellScope.launch {
+                        withContext(Dispatchers.IO) { repo.markReminderDismissed(profileId, r.reminderId) }
+                        reminders = withContext(Dispatchers.IO) { repo.activeReminders(profileId) }
+                    }
+                },
+            )
+        }
+        AppShellNoticeToast(
+            message = shellNotice,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.SafeVertical),
+        )
     }
 
-    LaunchedEffect(stack.current.route == Route.VOD_PLAYER) { if (stack.current.route != Route.VOD_PLAYER) playOverride = null }
+    LaunchedEffect(stack.current.route == Route.VOD_PLAYER) {
+        if (stack.current.route != Route.VOD_PLAYER) {
+            playOverride = null
+            catchUpTarget = null
+        }
+    }
     // Memory is tight on this stick (about 1.7 GB for everything): when a player opens, let go of the poster pictures kept for browsing.
-    val inPlayer = stack.current.route == Route.LIVE_PLAYER || stack.current.route == Route.VOD_PLAYER
+    val inPlayer = stack.current.route == Route.LIVE_PLAYER || stack.current.route == Route.VOD_PLAYER || stack.current.route == Route.MULTI_VIEW
     // The screen a player was opened from keeps its loaded titles (Back returns to the same place); the other tab's pages are dropped.
     val routeBeforePlayer = remember { arrayOf<Route?>(null) }
     if (!inPlayer) routeBeforePlayer[0] = stack.current.route
@@ -1081,7 +1623,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             if (Route.MOVIES !in below) moviesState.release()
             if (Route.SHOWS !in below) showsState.release()
             System.gc()
-        } else { delay(800); statsTick++ }
+        } else { delay(800); statsTick++; showHistoryTick++ }
     }
 
     // Read the history whenever Home is (re)entered; a short wait lets the player's last save land first.
@@ -1094,10 +1636,39 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
         tilesFresh = true
     }
 
+    // Cross-season "Up Next" runs asynchronously after initial Home render so homeReady focus is never delayed by portal calls.
+    LaunchedEffect(onHome, tilesFresh, connected, profileId, lastFinishedForUpNext) {
+        if (!onHome || !tilesFresh || !connected || profileId <= 0L) return@LaunchedEffect
+        val currentContinue = continueTiles ?: return@LaunchedEffect
+        val finished = lastFinishedForUpNext
+        if (finished.isEmpty()) return@LaunchedEffect
+        val synthesized = withContext(Dispatchers.IO) {
+            upNextResolver.resolveAll(profileId, finished, currentContinue)
+        }
+        if (synthesized.isNotEmpty() && onHome) {
+            val latestContinue = continueTiles.orEmpty()
+            val existingTitleKeys = latestContinue.mapTo(HashSet()) { it.titleKey }
+            val fresh = synthesized.filter { it.titleKey !in existingTitleKeys }
+            if (fresh.isNotEmpty()) {
+                val merged = (latestContinue + fresh).take(ContinueItems.MAX_TILES)
+                continueTiles = merged
+                recentTiles = ContinueItems.from(finished, exclude = merged.mapTo(HashSet()) { it.titleKey })
+            }
+        }
+    }
+
     // Pinned rows: placeholders at once, then one portal request per row (cached), only while Home is showing and connected.
-    LaunchedEffect(onHome, connected, pins, effectivePolicy, defaultScope?.summary()) {
+    LaunchedEffect(onHome, connected, pins, effectivePolicy, defaultScope?.summary(), hiddenLiveIds, hiddenMovieIds, hiddenShowIds) {
         if (!onHome || !connected) return@LaunchedEffect
-        val wanted = HomeRowPlan.titlePins(pins) + listOfNotNull(HomeRowPlan.livePin(pins))
+        val visiblePins = pins.filterNot { p ->
+            when (p.kind) {
+                PinKinds.LIVE -> p.categoryId in hiddenLiveIds
+                PinKinds.MOVIES -> p.categoryId in hiddenMovieIds
+                PinKinds.SHOWS -> p.categoryId in hiddenShowIds
+                else -> false
+            }
+        }
+        val wanted = HomeRowPlan.titlePins(visiblePins) + if (isKids) emptyList() else listOfNotNull(HomeRowPlan.livePin(visiblePins))
         pinnedRows = wanted.map { PinnedRow(it, null, null, false) }
         wanted.forEachIndexed { i, pin ->
             val row = withContext(Dispatchers.IO) {
@@ -1136,6 +1707,447 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             initialFocusId(stack.current.route), if (onHome) recentFocusId(0) else null, if (onHome) homeFavChannelFocusId(0) else null, if (onHome) doorFocusId(0) else null,
             *(if (stack.current.route == Route.FAVORITES) FAVORITES_INITIAL_IDS else emptyArray()), if (stack.current.route == Route.TV_GUIDE) GUIDE_GROUP_ID else null, if (stack.current.route == Route.SAVED) io.github.ravindren_sm.openstream.ui.screens.SAVED_NEW_ID else null, topTab?.let(::tabFocusId))
     }
+}
+
+private suspend fun handleHomeTileAction(
+    tile: ContinueTile,
+    action: TileAction,
+    profileId: Long,
+    repo: ProfileRepository,
+    resumeStore: ProfileResumeStore,
+    upNextResolver: UpNextResolver,
+    reloadTiles: suspend () -> Unit,
+) {
+    withContext(Dispatchers.IO) {
+        when (action) {
+            TileAction.REMOVE -> {
+                repo.forget(profileId, tile.resumeKey)
+                resumeStore.clear(tile.resumeKey)
+            }
+            TileAction.TOGGLE_WATCHED -> {
+                if (tile.isUpNext) {
+                    val parsed = NextEpisodeLogic.parseKey(tile.resumeKey)
+                    if (parsed != null) {
+                        val (showId, seasonId, epId) = parsed
+                        val parts = tile.subtitle.orEmpty().split(" · ", limit = 2)
+                        val seasonName = if (parts.size == 2) parts[0] else ""
+                        val epName = if (parts.size == 2) parts[1] else tile.subtitle.orEmpty()
+                        val showItem = VodItem(id = showId, name = tile.title, isSeries = true, isSeason = false, isEpisode = false, cmd = null, episodeNumbers = emptyList(), posterUri = tile.posterUri)
+                        val seasonItem = VodItem(id = seasonId, name = seasonName, isSeries = false, isSeason = true, isEpisode = false, cmd = null, episodeNumbers = emptyList())
+                        val epItem = VodItem(id = epId, name = epName, isSeries = false, isSeason = false, isEpisode = true, cmd = tile.playCmd, episodeNumbers = emptyList(), posterUri = tile.posterUri)
+                        repo.markEpisodeWatched(profileId, showItem, seasonItem, epItem, !tile.completed)
+                    } else {
+                        repo.recordProgress(
+                            profileId = profileId,
+                            resumeKey = tile.resumeKey,
+                            kind = tile.kind,
+                            titleId = tile.titleId,
+                            title = tile.title,
+                            subtitle = tile.subtitle,
+                            posterUri = tile.posterUri,
+                            positionMs = 60_000L,
+                            durationMs = 60_000L,
+                            playCmd = tile.playCmd,
+                        )
+                    }
+                } else {
+                    repo.setWatched(profileId, tile.resumeKey, !tile.completed)
+                }
+                resumeStore.clear(tile.resumeKey)
+            }
+        }
+    }
+    upNextResolver.invalidateShow(profileId, tile.titleId)
+    reloadTiles()
+}
+
+@Composable
+private fun AppShellLiveTvRoute(
+    liveState: LiveBrowseState,
+    connected: Boolean,
+    memory: FocusMemory,
+    favorites: FavoritesState,
+    pinnedGenreId: String?,
+    onTogglePinGenre: (io.github.ravindren_sm.openstream.provider.LiveGenre) -> Unit,
+    guideLoader: GuideLoader,
+    playback: LivePlayback?,
+    portalUrl: String,
+    healthRegistry: StreamHealthRegistry,
+    onOpenChannel: (Int, LiveChannel) -> Unit,
+    onOpenChannelGroup: (io.github.ravindren_sm.openstream.data.ChannelGroup, List<io.github.ravindren_sm.openstream.data.ChannelGroup>, Int) -> Unit,
+    onOpenMultiView: ((LiveChannel) -> Unit)?,
+    hiddenLiveIds: Set<String>,
+    profileId: Long,
+    repo: ProfileRepository,
+    scope: CoroutineScope,
+    customGroups: List<CustomChannelGroupEntity>,
+    customGroupMembers: List<CustomChannelGroupMemberEntity>,
+    pinnedCustomGroupIds: Set<Long>,
+    onTogglePinCustomGroup: (CustomChannelGroupEntity) -> Unit,
+    onHiddenUpdated: (List<HiddenCategoryEntity>) -> Unit,
+    onCustomGroupsUpdated: (List<CustomChannelGroupEntity>, List<CustomChannelGroupMemberEntity>) -> Unit,
+    onReloadPins: suspend () -> Unit,
+    miniPlayerActive: Boolean,
+    onFocusMiniPlayer: () -> Unit,
+) {
+    LiveTvScreen(
+        state = liveState,
+        connected = connected,
+        memory = memory,
+        isFavorite = favorites::isChannel,
+        onToggleFavorite = favorites::toggleChannel,
+        pinnedGenreId = pinnedGenreId,
+        onTogglePinGenre = onTogglePinGenre,
+        guide = guideLoader,
+        playback = playback,
+        portalUrl = portalUrl,
+        healthRegistry = healthRegistry,
+        onOpenChannel = onOpenChannel,
+        onOpenChannelGroup = onOpenChannelGroup,
+        onOpenMultiView = onOpenMultiView,
+        hiddenCategoryIds = hiddenLiveIds,
+        onHideCategory = { g ->
+            if (profileId > 0L) {
+                scope.launch {
+                    withContext(Dispatchers.IO) { repo.hideCategory(profileId, PinKinds.LIVE, g.id, PortalText.decodeEntities(g.title)) }
+                    onHiddenUpdated(withContext(Dispatchers.IO) { repo.hiddenCategories(profileId) })
+                }
+            }
+        },
+        customGroups = customGroups,
+        customGroupMembers = customGroupMembers,
+        pinnedCustomGroupIds = pinnedCustomGroupIds,
+        onCreateCustomGroup = { name, initialChannel ->
+            if (profileId > 0L && name.isNotBlank()) {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        val created = repo.createCustomGroup(profileId, name)
+                        if (initialChannel != null) {
+                            repo.addChannelToGroup(created.id, initialChannel.id, initialChannel.number, initialChannel.name, initialChannel.cmd, initialChannel.logo)
+                        }
+                    }
+                    onCustomGroupsUpdated(
+                        withContext(Dispatchers.IO) { repo.customGroups(profileId) },
+                        withContext(Dispatchers.IO) { repo.allCustomGroupMembers(profileId) },
+                    )
+                }
+            }
+        },
+        onToggleChannelInCustomGroup = { groupId, ch, add ->
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    if (add) repo.addChannelToGroup(groupId, ch.id, ch.number, ch.name, ch.cmd, ch.logo)
+                    else repo.removeChannelFromGroup(groupId, ch.id)
+                }
+                onCustomGroupsUpdated(
+                    customGroups,
+                    withContext(Dispatchers.IO) { repo.allCustomGroupMembers(profileId) },
+                )
+            }
+        },
+        onTogglePinCustomGroup = onTogglePinCustomGroup,
+        onDeleteCustomGroup = { group ->
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    repo.unpinCategory(profileId, PIN_KIND_CUSTOM_GROUP, group.id.toString())
+                    repo.deleteCustomGroup(group.id)
+                }
+                onCustomGroupsUpdated(
+                    withContext(Dispatchers.IO) { repo.customGroups(profileId) },
+                    withContext(Dispatchers.IO) { repo.allCustomGroupMembers(profileId) },
+                )
+                onReloadPins()
+            }
+        },
+        miniPlayerActive = miniPlayerActive,
+        onFocusMiniPlayer = onFocusMiniPlayer,
+    )
+}
+
+@Composable
+private fun AppShellNoticeToast(
+    message: String?,
+    modifier: Modifier = Modifier,
+) {
+    if (message == null) return
+    androidx.compose.foundation.layout.Box(
+        modifier = modifier
+            .background(Tokens.Surface1.copy(alpha = 0.96f), RoundedCornerShape(Radii.Lg))
+            .border(2.dp, Tokens.AccentPrimary, RoundedCornerShape(Radii.Lg))
+            .padding(horizontal = Spacing.S3, vertical = Spacing.S2),
+    ) {
+        androidx.tv.material3.Text(
+            text = message,
+            style = Tokens.Body,
+            color = Tokens.TextPrimary,
+        )
+    }
+}
+
+private data class RestoredBackupState(
+    val profiles: List<ProfileInfo>,
+    val targetProfile: ProfileInfo,
+    val pins: List<io.github.ravindren_sm.openstream.profiles.db.PinnedCategoryEntity>,
+    val extras: ProfileExtras,
+    val kidsAllowed: Set<String>,
+    val pinIsSet: Boolean,
+    val portalSettings: PortalSettings?,
+    val tmdbKey: String?,
+)
+
+@Composable
+private fun AppShellBackupOverlay(
+    mode: BackupDialogMode,
+    memory: FocusMemory,
+    storage: BackupStorage,
+    repo: ProfileRepository,
+    store: SettingsStore,
+    tagKeyStore: TmdbKeyStore,
+    policyStore: ContentPolicyStore,
+    savedStore: io.github.ravindren_sm.openstream.data.SavedSearchStore,
+    trackPrefs: TrackPreferencesStore,
+    searchPrefs: android.content.SharedPreferences,
+    liveGroupPrefs: android.content.SharedPreferences,
+    autoPlayNext: Boolean,
+    profileId: Long,
+    onApplied: suspend (RestoredBackupState) -> Unit,
+    onClose: () -> Unit,
+) {
+    BackupDialog(
+        initialMode = mode,
+        memory = memory,
+        storage = storage,
+        onExport = { passphrase, destination, safUri ->
+            runCatching {
+                val snapshot = repo.exportSnapshot()
+                val portalSettings = (store.load() as? SettingsStore.Loaded.Found)?.settings
+                val tmdbKey = tagKeyStore.load()
+                val policies = snapshot.profiles.associate { it.id to policyStore.load(it.id) }
+                val saved = snapshot.profiles.mapNotNull { p ->
+                    savedStore.list(p.id).takeIf { it.isNotEmpty() }?.let { p.id to it }
+                }.toMap()
+                val prefs = buildMap {
+                    trackPrefs.exportAll().forEach { (k, pref) ->
+                        put("tp:$k", TrackPreferencesStore.encode(pref))
+                    }
+                    snapshot.profiles.forEach { p ->
+                        put("flag:${p.id}:order_by_stats", policyStore.flag(p.id, "order_by_stats", true).toString())
+                        put("flag:${p.id}:apply_defaults", policyStore.flag(p.id, "apply_defaults", false).toString())
+                    }
+                    put("pref:autoplay_next", autoPlayNext.toString())
+                    searchPrefs.getString("default_filters", null)?.let { put("pref:default_filters", it) }
+                    liveGroupPrefs.getString("live_group", null)?.let { put("pref:live_group", it) }
+                }
+                val payload = BackupPayload(
+                    exportedAtMs = System.currentTimeMillis(),
+                    profileSnapshot = snapshot,
+                    portalSettings = portalSettings,
+                    tmdbKey = tmdbKey,
+                    contentPolicies = policies,
+                    savedSearches = saved,
+                    playerPrefs = prefs,
+                    lastProfileId = profileId.takeIf { it > 0L },
+                )
+                val sealed = BackupCodec.seal(payload, passphrase)
+                if (destination == BackupDestination.SYSTEM_PICKER && safUri != null) {
+                    storage.saveToUri(safUri, sealed).getOrThrow()
+                    "Encrypted backup saved to selected file."
+                } else {
+                    val entry = storage.save(sealed).getOrThrow()
+                    "Saved ${entry.displayName} (${entry.sourceLabel})"
+                }
+            }
+        },
+        onRestore = { bytes, passphrase, replaceExisting ->
+            runCatching {
+                val payload = BackupCodec.open(bytes, passphrase)
+                val preExistingProfileIds = if (replaceExisting) repo.profiles().map { it.id } else emptyList()
+                val idMap = repo.importSnapshot(payload.profileSnapshot, replaceExisting = replaceExisting)
+                payload.contentPolicies.forEach { (oldId, policy) ->
+                    val newId = idMap[oldId] ?: return@forEach
+                    policyStore.save(newId, policy)
+                }
+                if (replaceExisting) {
+                    (preExistingProfileIds + idMap.values).distinct().forEach { pid ->
+                        savedStore.list(pid).forEach { savedStore.delete(pid, it.id) }
+                    }
+                }
+                payload.savedSearches.forEach { (oldId, list) ->
+                    val newId = idMap[oldId] ?: return@forEach
+                    if (!replaceExisting) {
+                        savedStore.list(newId).forEach { savedStore.delete(newId, it.id) }
+                    }
+                    list.forEach { savedStore.save(newId, it) }
+                }
+                val restoredTracks = linkedMapOf<String, io.github.ravindren_sm.openstream.data.TrackPreference>()
+                payload.playerPrefs.forEach { (k, v) ->
+                    when {
+                        k.startsWith("tp:") -> {
+                            TrackPreferencesStore.decode(v)?.let { restoredTracks[k.removePrefix("tp:")] = it }
+                        }
+                        k.startsWith("flag:") -> {
+                            val rest = k.removePrefix("flag:")
+                            val oldId = rest.substringBefore(':').toLongOrNull()
+                            val flagName = rest.substringAfter(':', "")
+                            val newId = oldId?.let { idMap[it] }
+                            if (newId != null && flagName.isNotEmpty()) {
+                                policyStore.setFlag(newId, flagName, v.toBoolean())
+                            }
+                        }
+                        k == "pref:autoplay_next" -> searchPrefs.edit().putBoolean("autoplay_next", v.toBoolean()).apply()
+                        k == "pref:default_filters" -> searchPrefs.edit().putString("default_filters", v).apply()
+                        k == "pref:live_group" -> liveGroupPrefs.edit().putString("live_group", v).apply()
+                    }
+                }
+                if (restoredTracks.isNotEmpty() || replaceExisting) {
+                    trackPrefs.importAll(restoredTracks, replaceExisting = replaceExisting)
+                }
+                payload.portalSettings?.let { store.save(it) }
+                payload.tmdbKey?.let { tagKeyStore.save(it) }
+
+                val freshProfiles = repo.ensureDefaultProfile().let { repo.profiles() }
+                val restoredLastId = payload.lastProfileId?.let { idMap[it] } ?: idMap.values.firstOrNull()
+                val targetProfile = freshProfiles.firstOrNull { it.id == restoredLastId } ?: freshProfiles.first()
+                val targetPins = listOf(PinKinds.MOVIES, PinKinds.SHOWS, PinKinds.LIVE, PIN_KIND_CUSTOM_GROUP)
+                    .flatMap { repo.pinnedCategories(targetProfile.id, it) }
+                val targetExtras = ProfileExtras(
+                    reminders = repo.activeReminders(targetProfile.id),
+                    hidden = repo.hiddenCategories(targetProfile.id),
+                    customGroups = repo.customGroups(targetProfile.id),
+                    customMembers = repo.allCustomGroupMembers(targetProfile.id),
+                )
+                val targetKidsAllowed = if (targetProfile.isKids) repo.kidsAllowed(targetProfile.id) else emptySet()
+                val targetPinSet = repo.pins.isSet()
+                val restoredState = RestoredBackupState(
+                    profiles = freshProfiles,
+                    targetProfile = targetProfile,
+                    pins = targetPins,
+                    extras = targetExtras,
+                    kidsAllowed = targetKidsAllowed,
+                    pinIsSet = targetPinSet,
+                    portalSettings = payload.portalSettings,
+                    tmdbKey = payload.tmdbKey,
+                )
+                withContext(Dispatchers.Main) {
+                    onApplied(restoredState)
+                }
+                "Restored ${freshProfiles.size} profile(s)."
+            }
+        },
+        onClose = onClose,
+    )
+}
+
+@Composable
+private fun AppShellSettingsRoute(
+    memory: FocusMemory,
+    sessionStatus: SessionStatus,
+    indexStatus: io.github.ravindren_sm.openstream.data.IndexStatus,
+    defaultFilters: String?,
+    autoPlayNext: Boolean,
+    version: String,
+    updateStatus: UpdateStatus,
+    onCheckUpdates: () -> Unit,
+    onChangePortal: () -> Unit,
+    onBuildIndex: () -> Unit,
+    onPauseIndex: () -> Unit,
+    onClearIndex: () -> Unit,
+    onClearDefaultFilters: () -> Unit,
+    onClearRecentSearches: () -> Unit,
+    onClearHistory: () -> Unit,
+    onClearFavorites: () -> Unit,
+    onToggleAutoPlay: () -> Unit,
+    contentPolicy: ContentPolicy,
+    onSetMinRating: (Double?) -> Unit,
+    orderByStats: Boolean,
+    statsSummary: String,
+    onToggleOrderByStats: () -> Unit,
+    onResetStats: () -> Unit,
+    applyDefaultsEverywhere: Boolean,
+    defaultsSummary: String,
+    onToggleApplyDefaults: () -> Unit,
+    profileSummary: String,
+    onSwitchProfile: () -> Unit,
+    onManageProfiles: () -> Unit,
+    tagStatus: io.github.ravindren_sm.openstream.data.tmdb.TaggerStatus,
+    onSetTagKey: () -> Unit,
+    onToggleTagging: () -> Unit,
+    onClearTags: () -> Unit,
+    imdbCounts: Pair<Int, Int>,
+    imdbBusy: Boolean,
+    imdbMessage: String?,
+    onDownloadImdb: () -> Unit,
+    onClearImdb: () -> Unit,
+    onToggleHideUnrated: () -> Unit,
+    hiddenCategories: List<HiddenCategoryEntity>,
+    onUnhideCategory: (HiddenCategoryEntity) -> Unit,
+    onExportBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
+    onInstallUpdate: (() -> Unit)?,
+    updateDownloading: Boolean,
+    updateDownloadProgress: String?,
+    updateInstallMessage: String?,
+) {
+    SettingsScreen(
+        memory = memory,
+        model = SettingsModel(
+            portalStatus = when (sessionStatus) {
+                is SessionStatus.Ready -> "Connected" + (sessionStatus.expiry?.let { " · account active until $it" } ?: "")
+                SessionStatus.Connecting -> "Connecting…"
+                SessionStatus.Degraded -> "Connection check failed; retrying"
+                is SessionStatus.Failed -> sessionStatus.message
+                SessionStatus.Idle -> "Not connected"
+            },
+            index = indexStatus,
+            defaultFilters = defaultFilters,
+            autoPlayNext = autoPlayNext,
+            posterCacheMb = PosterLoader.cacheBytes() / (1024 * 1024),
+            version = version,
+            updateStatus = updateStatus,
+            onCheckUpdates = onCheckUpdates,
+            onChangePortal = onChangePortal,
+            onBuildIndex = onBuildIndex,
+            onPauseIndex = onPauseIndex,
+            onClearIndex = onClearIndex,
+            onClearDefaultFilters = onClearDefaultFilters,
+            onClearRecentSearches = onClearRecentSearches,
+            onClearHistory = onClearHistory,
+            onClearFavorites = onClearFavorites,
+            onToggleAutoPlay = onToggleAutoPlay,
+            onClearPosterCache = { PosterLoader.clearCache() },
+            contentPolicy = contentPolicy,
+            onSetMinRating = onSetMinRating,
+            orderByStats = orderByStats,
+            statsSummary = statsSummary,
+            onToggleOrderByStats = onToggleOrderByStats,
+            onResetStats = onResetStats,
+            applyDefaultsEverywhere = applyDefaultsEverywhere,
+            defaultsSummary = defaultsSummary,
+            onToggleApplyDefaults = onToggleApplyDefaults,
+            profileSummary = profileSummary,
+            onSwitchProfile = onSwitchProfile,
+            onManageProfiles = onManageProfiles,
+            tagStatus = tagStatus,
+            onSetTagKey = onSetTagKey,
+            onToggleTagging = onToggleTagging,
+            onClearTags = onClearTags,
+            imdbWithId = imdbCounts.first,
+            imdbScored = imdbCounts.second,
+            imdbBusy = imdbBusy,
+            imdbMessage = imdbMessage,
+            onDownloadImdb = onDownloadImdb,
+            onClearImdb = onClearImdb,
+            onToggleHideUnrated = onToggleHideUnrated,
+            hiddenCategories = hiddenCategories,
+            onUnhideCategory = onUnhideCategory,
+            onExportBackup = onExportBackup,
+            onRestoreBackup = onRestoreBackup,
+            onInstallUpdate = onInstallUpdate,
+            updateDownloading = updateDownloading,
+            updateDownloadProgress = updateDownloadProgress,
+            updateInstallMessage = updateInstallMessage,
+        ),
+    )
 }
 
 /** How often the background games search reads the guides again. */

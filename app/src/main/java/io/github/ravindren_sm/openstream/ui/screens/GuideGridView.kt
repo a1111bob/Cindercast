@@ -1,6 +1,7 @@
 package io.github.ravindren_sm.openstream.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,11 +45,13 @@ import io.github.ravindren_sm.openstream.data.GuideLoader
 import io.github.ravindren_sm.openstream.data.GuideLogic
 import io.github.ravindren_sm.openstream.data.ProgrammeSearch
 import io.github.ravindren_sm.openstream.data.SportsLogic
+import io.github.ravindren_sm.openstream.data.SportsReminderLogic
 import io.github.ravindren_sm.openstream.provider.EpgProgramme
 import io.github.ravindren_sm.openstream.provider.LiveChannel
 import io.github.ravindren_sm.openstream.provider.PortalText
 import io.github.ravindren_sm.openstream.ui.components.FocusVariant
 import io.github.ravindren_sm.openstream.ui.components.OsFocusable
+import io.github.ravindren_sm.openstream.ui.components.onMenuKey
 import io.github.ravindren_sm.openstream.ui.focus.FocusMemory
 import io.github.ravindren_sm.openstream.ui.theme.Radii
 import io.github.ravindren_sm.openstream.ui.theme.Spacing
@@ -94,8 +97,8 @@ internal class GuideDetail(val channel: LiveChannel, val programme: EpgProgramme
 
 /**
  * The time grid: a header of half-hour marks, one row per channel (fixed channel column, then programme cells whose widths
- * follow their durations), a thin "now" marker and a strip with the focused programme's details. Rows load their guides one
- * request at a time as they appear. Only the visible rows and the cells inside the time window are composed.
+ * follow their durations), a thin "now" marker and a strip with the focused programme's details. Supports scrolling back
+ * in time for `tv_archive` channels, catch-up playback on past archived programmes, and Menu reminders on upcoming programmes.
  */
 @Composable
 internal fun GuideTimeGrid(
@@ -106,13 +109,19 @@ internal fun GuideTimeGrid(
     nowSec: Long,
     memory: FocusMemory,
     onOpenChannel: (index: Int) -> Unit,
+    onOpenCatchUp: (LiveChannel, EpgProgramme) -> Unit = { _, _ -> },
+    reminderIds: Set<String> = emptySet(),
+    onToggleReminder: (LiveChannel, EpgProgramme) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val registry = remember { GridRegistry() }
     val baseSec = GuideGrid.floorToSlot(nowSec)
-    // The window never starts before the current half hour; an offset left over from a long-open screen is clamped.
-    val windowStart = baseSec + state.slotOffset.coerceAtLeast(0) * GuideGrid.SLOT_SEC
+    val hasArchive = remember(channels) { channels.any { it.tvArchive && it.tvArchiveDurationHours > 0 } }
+    val maxArchiveHours = remember(channels) { channels.maxOfOrNull { if (it.tvArchive) it.tvArchiveDurationHours else 0 } ?: 0 }
+    val gridEarliestSec = GuideGrid.earliestSec(nowSec, hasArchive, maxArchiveHours)
+    val clampedOffset = GuideGrid.clampSlotOffset(state.slotOffset, baseSec, gridEarliestSec)
+    val windowStart = baseSec + clampedOffset * GuideGrid.SLOT_SEC
     SideEffect { registry.windowStartSec = windowStart }
     var detail by remember { mutableStateOf<GuideDetail?>(null) }
     var pendingFocus by remember { mutableStateOf<String?>(null) }
@@ -123,18 +132,24 @@ internal fun GuideTimeGrid(
         pendingFocus = null
     }
 
-    fun scrollWindowTo(newStart: Long) { state.slotOffset = ((newStart - baseSec) / GuideGrid.SLOT_SEC).toInt().coerceAtLeast(0) }
+    fun scrollWindowTo(newStart: Long) {
+        state.slotOffset = GuideGrid.slotOffsetFor(newStart, baseSec, gridEarliestSec)
+    }
 
     /** Moves one programme right or left in [row] from [p], scrolling the window if the target is off screen. */
     fun step(row: Int, p: EpgProgramme, direction: Int): Boolean {
-        val list = registry.rows[row].orEmpty().filter { it.stopSec > baseSec }
+        val rowChannel = channels.getOrNull(row)
+        val rowEarliest = if (rowChannel != null) {
+            GuideGrid.earliestSec(nowSec, rowChannel.tvArchive, rowChannel.tvArchiveDurationHours)
+        } else baseSec
+        val list = registry.rows[row].orEmpty().filter { it.stopSec > rowEarliest }
         val target = (if (direction > 0) GuideGrid.after(list, p) else GuideGrid.before(list, p))
         if (target == null) {
             // Left at the first programme goes to the channel name; Right at the last stays put.
             if (direction < 0) memory.tryFocus(guideRowFocusId(row))
             return true
         }
-        val newStart = GuideGrid.windowStartFor(target, direction, windowStart, GuideGrid.WINDOW_SEC, baseSec)
+        val newStart = GuideGrid.windowStartFor(target, direction, windowStart, GuideGrid.WINDOW_SEC, rowEarliest)
         val id = guideCellFocusId(row, target.startSec)
         if (newStart == windowStart && id in registry.cellIds) memory.tryFocus(id)
         else { scrollWindowTo(newStart); pendingFocus = id }
@@ -164,7 +179,12 @@ internal fun GuideTimeGrid(
                             GuideRow(
                                 index = i, channel = channel, loader = loader, registry = registry, memory = memory, nowSec = nowSec,
                                 baseSec = baseSec, windowStart = windowStart, gridW = gridW, unitsPerSec = unitsPerSec,
-                                onFocused = { detail = it }, onOpen = { onOpenChannel(i) }, onStep = ::step,
+                                reminderIds = reminderIds,
+                                onFocused = { detail = it },
+                                onOpenChannel = { onOpenChannel(i) },
+                                onOpenCatchUp = { p -> onOpenCatchUp(channel, p) },
+                                onToggleReminder = { p -> onToggleReminder(channel, p) },
+                                onStep = ::step,
                             )
                         }
                     }
@@ -175,28 +195,55 @@ internal fun GuideTimeGrid(
                 }
             }
         }
-        DetailsStrip(detail, nowSec, Modifier.fillMaxWidth().height(DETAILS_H))
+        DetailsStrip(detail, nowSec, reminderIds, Modifier.fillMaxWidth().height(DETAILS_H))
     }
 }
 
 @Composable
 private fun GuideRow(
-    index: Int, channel: LiveChannel, loader: GuideLoader, registry: GridRegistry, memory: FocusMemory, nowSec: Long,
-    baseSec: Long, windowStart: Long, gridW: androidx.compose.ui.unit.Dp, unitsPerSec: Float,
-    onFocused: (GuideDetail) -> Unit, onOpen: () -> Unit, onStep: (row: Int, p: EpgProgramme, direction: Int) -> Boolean,
+    index: Int,
+    channel: LiveChannel,
+    loader: GuideLoader,
+    registry: GridRegistry,
+    memory: FocusMemory,
+    nowSec: Long,
+    baseSec: Long,
+    windowStart: Long,
+    gridW: androidx.compose.ui.unit.Dp,
+    unitsPerSec: Float,
+    reminderIds: Set<String>,
+    onFocused: (GuideDetail) -> Unit,
+    onOpenChannel: () -> Unit,
+    onOpenCatchUp: (EpgProgramme) -> Unit,
+    onToggleReminder: (EpgProgramme) -> Unit,
+    onStep: (row: Int, p: EpgProgramme, direction: Int) -> Boolean,
 ) {
-    // Filler entries ("No details available") say nothing: treat them as no guide.
     fun clean(l: List<EpgProgramme>?) = l?.filterNot { SportsLogic.isPlaceholder(it.name, channel.name) }
-    var programmes: List<EpgProgramme>? by remember(channel.id) { mutableStateOf(clean(loader.peek(channel.id))) }
+    val rowEarliest = GuideGrid.earliestSec(nowSec, channel.tvArchive, channel.tvArchiveDurationHours)
+    val loadWindowDates = remember(channel.id, windowStart, baseSec, channel.tvArchive) {
+        if (channel.tvArchive && channel.tvArchiveDurationHours > 0) {
+            val from = maxOf(rowEarliest, minOf(windowStart, baseSec - 24 * 3600L))
+            GuideLoader.archiveDatesForWindow(from, nowSec)
+        } else emptyList()
+    }
+    var programmes: List<EpgProgramme>? by remember(channel.id) {
+        mutableStateOf(clean(loader.peekWithArchive(channel.id, loadWindowDates) ?: loader.peek(channel.id)))
+    }
     var failed by remember(channel.id) { mutableStateOf(false) }
-    LaunchedEffect(channel.id) {
-        if (programmes != null) return@LaunchedEffect
+
+    LaunchedEffect(channel.id, windowStart) {
         // A short pause first, so rows flicked past while scrolling are cancelled before they send a request.
         delay(150)
-        val r = loader.loadQueued(channel)
+        val r = if (channel.tvArchive && channel.tvArchiveDurationHours > 0) {
+            val from = maxOf(rowEarliest, minOf(windowStart, baseSec - 24 * 3600L))
+            loader.loadArchiveWindowQueued(channel, from, nowSec)
+        } else {
+            loader.loadQueued(channel)
+        }
         if (r == null) failed = true else { programmes = clean(r); failed = false }
     }
-    val list = remember(programmes, baseSec) { programmes?.filter { it.stopSec > baseSec } }
+
+    val list = remember(programmes, rowEarliest) { programmes?.filter { it.stopSec > rowEarliest } }
     SideEffect { registry.rows[index] = list }
     DisposableEffect(index) { onDispose { registry.rows.remove(index) } }
     val labelId = guideRowFocusId(index)
@@ -213,7 +260,7 @@ private fun GuideRow(
     Row(Modifier.fillMaxWidth().height(ROW_H), verticalAlignment = Alignment.CenterVertically) {
         // The channel column. Select opens the channel; Right enters the row at the first visible programme.
         OsFocusable(
-            id = labelId, memory = memory, variant = FocusVariant.ROW, onSelect = onOpen,
+            id = labelId, memory = memory, variant = FocusVariant.ROW, onSelect = onOpenChannel,
             modifier = Modifier.width(LABEL_W - 8.dp).height(CELL_H)
                 .focusProperties {
                     if (index == 0) up = memory.requesterFor(GUIDE_GROUP_ID)
@@ -241,20 +288,30 @@ private fun GuideRow(
                 val id = guideCellFocusId(index, null)
                 DisposableEffect(id) { registry.cellIds.add(id); onDispose { registry.cellIds.remove(id) } }
                 ProgrammeCell(
-                    id = id, memory = memory, x = 0.dp, width = gridW - CELL_GAP, programme = null, text = text, live = false, nowSec = nowSec,
+                    id = id, memory = memory, x = 0.dp, width = gridW - CELL_GAP, programme = null, text = text,
+                    live = false, catchUp = false, hasReminder = false, nowSec = nowSec,
                     modifier = Modifier.focusProperties { up = vertical(-1); down = vertical(1) },
-                    onFocus = { onFocused(GuideDetail(channel, null)) }, onSelect = onOpen,
+                    onFocus = { onFocused(GuideDetail(channel, null)) }, onSelect = onOpenChannel,
                 )
             } else cells.forEach { cell ->
                 val p = cell.programme
                 key(p.startSec) {
                     val id = guideCellFocusId(index, p.startSec)
                     DisposableEffect(id) { registry.cellIds.add(id); onDispose { registry.cellIds.remove(id) } }
+                    val isCatchUp = GuideGrid.isCatchUpAvailable(channel, p, nowSec)
+                    val isUpcoming = p.startSec > nowSec
+                    val remId = SportsReminderLogic.reminderId(channel.id, p.startSec)
+                    val hasReminder = remId in reminderIds
                     ProgrammeCell(
-                        id = id, memory = memory, x = cell.x.dp, width = cell.width.dp, programme = p, text = PortalText.decodeEntities(p.name),
-                        live = p.startSec <= nowSec && nowSec < p.stopSec, nowSec = nowSec,
+                        id = id, memory = memory, x = cell.x.dp, width = cell.width.dp, programme = p,
+                        text = PortalText.decodeEntities(p.name),
+                        live = p.startSec <= nowSec && nowSec < p.stopSec,
+                        catchUp = isCatchUp,
+                        hasReminder = hasReminder,
+                        nowSec = nowSec,
                         modifier = Modifier
                             .focusProperties { up = vertical(-1); down = vertical(1) }
+                            .onMenuKey { if (isUpcoming || hasReminder) onToggleReminder(p) }
                             .onPreviewKeyEvent { e ->
                                 // Left and Right are handled here: the next programme of this row, scrolling the window at its edge.
                                 if (e.type == KeyEventType.KeyDown && (e.key == Key.DirectionRight || e.key == Key.DirectionLeft)) {
@@ -268,7 +325,7 @@ private fun GuideRow(
                             if (registry.anchorSec !in s until e) registry.anchorSec = s
                             onFocused(GuideDetail(channel, p))
                         },
-                        onSelect = onOpen,
+                        onSelect = { if (isCatchUp) onOpenCatchUp(p) else onOpenChannel() },
                     )
                 }
             }
@@ -279,8 +336,19 @@ private fun GuideRow(
 /** One focusable box of the grid; [programme] null draws a quiet placeholder (loading, or [text] saying why there is none). */
 @Composable
 private fun ProgrammeCell(
-    id: String, memory: FocusMemory, x: androidx.compose.ui.unit.Dp, width: androidx.compose.ui.unit.Dp, programme: EpgProgramme?, text: String,
-    live: Boolean, nowSec: Long, modifier: Modifier, onFocus: () -> Unit, onSelect: () -> Unit,
+    id: String,
+    memory: FocusMemory,
+    x: androidx.compose.ui.unit.Dp,
+    width: androidx.compose.ui.unit.Dp,
+    programme: EpgProgramme?,
+    text: String,
+    live: Boolean,
+    catchUp: Boolean,
+    hasReminder: Boolean,
+    nowSec: Long,
+    modifier: Modifier,
+    onFocus: () -> Unit,
+    onSelect: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     OsFocusable(
@@ -292,7 +360,23 @@ private fun ProgrammeCell(
         Box(Modifier.fillMaxSize().background(if (focused) Color.Transparent else if (programme == null) Tokens.SurfaceEmpty else Tokens.Surface2, shape)) {
             if (programme != null) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    Text(text, style = Tokens.Body, color = Tokens.TextPrimary, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S1)) {
+                        Text(text, style = Tokens.Body, color = Tokens.TextPrimary, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                        if (catchUp) {
+                            Text(
+                                "Catch-up",
+                                style = Tokens.Body,
+                                color = Tokens.AccentPrimary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .border(1.dp, Tokens.AccentPrimary, RoundedCornerShape(Radii.Sm))
+                                    .padding(horizontal = 6.dp),
+                            )
+                        }
+                        if (hasReminder) {
+                            Text("🔔", style = Tokens.Body, color = Tokens.StatusWarning, maxLines = 1)
+                        }
+                    }
                     Text("${timeText(context, programme.startSec)}–${timeText(context, programme.stopSec)}", style = Tokens.Body, color = Tokens.TextSecondary, maxLines = 1)
                 }
                 if (live) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(GuideLogic.progress(programme, nowSec)).height(4.dp).background(Tokens.AccentPrimary))
@@ -305,7 +389,7 @@ private fun ProgrammeCell(
 
 /** The strip under the grid: the focused programme's title, times, channel, category and description. */
 @Composable
-private fun DetailsStrip(detail: GuideDetail?, nowSec: Long, modifier: Modifier) {
+private fun DetailsStrip(detail: GuideDetail?, nowSec: Long, reminderIds: Set<String>, modifier: Modifier) {
     val context = androidx.compose.ui.platform.LocalContext.current
     Column(modifier.background(Tokens.Surface1, RoundedCornerShape(Radii.Md)).padding(horizontal = Spacing.S3, vertical = Spacing.S1), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         val ch = detail?.channel
@@ -317,11 +401,19 @@ private fun DetailsStrip(detail: GuideDetail?, nowSec: Long, modifier: Modifier)
                 Text("${ch.number}  ·  No programme information for this time. Select watches the channel.", style = Tokens.Body, color = Tokens.TextSecondary, maxLines = 1)
             }
             else -> {
+                val isCatchUp = GuideGrid.isCatchUpAvailable(ch!!, p, nowSec)
+                val hasReminder = SportsReminderLogic.reminderId(ch.id, p.startSec) in reminderIds
                 Text(PortalText.decodeEntities(p.name), style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1)
                 val whenText = ProgrammeSearch.whenLabel(p.startSec, nowSec, java.util.TimeZone.getDefault(), java.util.Locale.getDefault()) { timeText(context, it) }
-                val status = if (p.stopSec <= nowSec) "Ended" else whenText
+                val status = when {
+                    isCatchUp -> "Catch-up available · Select plays"
+                    p.stopSec <= nowSec -> "Ended"
+                    hasReminder -> "$whenText · 🔔 Reminder set"
+                    p.startSec > nowSec -> "$whenText · Menu sets reminder"
+                    else -> whenText
+                }
                 Text(
-                    "${timeText(context, p.startSec)}–${timeText(context, p.stopSec)}  ·  ${ch!!.number} ${PortalText.decodeEntities(ch.name)}  ·  $status" +
+                    "${timeText(context, p.startSec)}–${timeText(context, p.stopSec)}  ·  ${ch.number} ${PortalText.decodeEntities(ch.name)}  ·  $status" +
                         (p.category?.let { "  ·  ${PortalText.decodeEntities(it)}" } ?: ""),
                     style = Tokens.Body, color = Tokens.AccentPrimary, maxLines = 1,
                 )

@@ -23,6 +23,7 @@ okhttp = "4.12.0"                # HTTP client for :provider (JVM and Android); 
 media3 = "1.6.1"                 # Media3 ExoPlayer for the debug player (HLS)
 room = "2.7.1"                   # profiles, favorites, history (owner chose Room, 2026-11-21)
 ksp = "2.1.20-2.0.1"             # Room's annotation processor; must match the Kotlin version
+robolectric = "4.14.1"           # Android unit/UI tests at API 30 without an emulator
 
 [libraries]
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
@@ -48,6 +49,9 @@ tv-material = { group = "androidx.tv", name = "tv-material", version.ref = "tvMa
 room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
+compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

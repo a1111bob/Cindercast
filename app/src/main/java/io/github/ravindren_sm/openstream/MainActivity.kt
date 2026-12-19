@@ -1,5 +1,6 @@
 package io.github.ravindren_sm.openstream
 
+import android.content.ComponentCallbacks2
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -16,6 +17,7 @@ import io.github.ravindren_sm.openstream.data.AndroidKeystoreKey
 import io.github.ravindren_sm.openstream.data.PortalSession
 import io.github.ravindren_sm.openstream.data.SettingsStore
 import io.github.ravindren_sm.openstream.ui.AppShell
+import io.github.ravindren_sm.openstream.ui.components.PosterLoader
 import io.github.ravindren_sm.openstream.ui.theme.OpenStreamTheme
 import io.github.ravindren_sm.openstream.ui.theme.Spacing
 import io.github.ravindren_sm.openstream.ui.theme.Tokens
@@ -33,6 +35,16 @@ class MainActivity : ComponentActivity() {
     override fun onStart() { super.onStart(); io.github.ravindren_sm.openstream.data.CaptureGuard.apply(this); session.onForeground() }
     override fun onStop() { session.onBackground(); super.onStop() }
     override fun onDestroy() { if (isFinishing) session.shutdown(); super.onDestroy() }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> PosterLoader.clearCache()
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> PosterLoader.trimMemory(PosterLoader.CACHE_BYTES / 2)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

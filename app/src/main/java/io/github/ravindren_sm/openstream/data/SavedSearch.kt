@@ -186,23 +186,56 @@ class SavedSearchStore(private val prefs: SharedPreferences) {
 class SavedSearchRunner(private val dao: CatalogIndexDao, private val enricher: TagEnricher? = null) {
     class Result(val items: List<VodItem>, val total: Int)
 
-    suspend fun run(s: SavedSearch, limit: Int = 600): Result {
+    suspend fun run(s: SavedSearch, limit: Int = 600, policy: ContentPolicy = ContentPolicy()): Result {
+        val allowed = policy.allowedCategoryIds
+        if (allowed != null && allowed.isEmpty()) return Result(emptyList(), 0)
         val g = s.genres.take(SavedSearch.MAX_GENRES).map { SavedGenres.spellings(it) }
         val l = s.languages.take(SavedSearch.MAX_LANGUAGES).map { it.trim().lowercase() }
         val kind = when (s.kind) { SavedKind.MOVIES -> "MOVIE"; SavedKind.SHOWS -> "SHOW"; SavedKind.BOTH -> null }
         val all = if (s.allGenres) 1 else 0
-        // Same conversion as the browse screens (IndexedTitles.page): lean rows via toVodItem, then optional tag enrichment.
-        val rows = dao.savedSearch(
-            kind, g.getOrNull(0)?.first, g.getOrNull(1)?.first, g.getOrNull(2)?.first, g.getOrNull(3)?.first,
-            g.getOrNull(0)?.second, g.getOrNull(1)?.second, g.getOrNull(2)?.second, g.getOrNull(3)?.second,
-            all, l.getOrNull(0), l.getOrNull(1), l.getOrNull(2), l.getOrNull(3), s.minRating, s.yearFrom, s.sort.code, limit,
-        )
         val total = dao.savedSearchCount(
             kind, g.getOrNull(0)?.first, g.getOrNull(1)?.first, g.getOrNull(2)?.first, g.getOrNull(3)?.first,
             g.getOrNull(0)?.second, g.getOrNull(1)?.second, g.getOrNull(2)?.second, g.getOrNull(3)?.second,
             all, l.getOrNull(0), l.getOrNull(1), l.getOrNull(2), l.getOrNull(3), s.minRating, s.yearFrom,
         )
-        val items = rows.map { it.toVodItem() }.let { list -> enricher?.enrich(list) ?: list }
-        return Result(items, total)
+        if (total == 0) return Result(emptyList(), 0)
+
+        val hasPolicyFilter = allowed != null || policy.hiddenCategoryIds.isNotEmpty() || policy.isKids || policy.active
+        var scanLimit = if (hasPolicyFilter) minOf(maxOf(limit, INITIAL_POLICY_SCAN), total) else limit
+        var items: List<VodItem> = emptyList()
+        var scannedAll = false
+
+        while (true) {
+            // Same conversion as the browse screens (IndexedTitles.page): lean rows via toVodItem, then optional tag enrichment.
+            val rows = dao.savedSearch(
+                kind, g.getOrNull(0)?.first, g.getOrNull(1)?.first, g.getOrNull(2)?.first, g.getOrNull(3)?.first,
+                g.getOrNull(0)?.second, g.getOrNull(1)?.second, g.getOrNull(2)?.second, g.getOrNull(3)?.second,
+                all, l.getOrNull(0), l.getOrNull(1), l.getOrNull(2), l.getOrNull(3), s.minRating, s.yearFrom, s.sort.code, scanLimit,
+            )
+            val categoryFiltered = rows.filter { policy.passesCategory(it.categoryId) }
+            val vodItems = categoryFiltered.map { row ->
+                val v = row.toVodItem()
+                VodItem(
+                    id = v.id, name = v.name, isSeries = v.isSeries, isSeason = v.isSeason, isEpisode = v.isEpisode,
+                    cmd = v.cmd, episodeNumbers = v.episodeNumbers, year = v.year, genres = row.genres ?: v.genres,
+                    imdbRating = v.imdbRating, kinopoiskRating = v.kinopoiskRating, age = v.age, posterUri = v.posterUri,
+                    categoryId = row.categoryId,
+                )
+            }
+            val enriched = enricher?.enrich(vodItems) ?: vodItems
+            val passing = enriched.filter { policy.passes(it) }
+            items = if (passing.size > limit) passing.take(limit) else passing
+            scannedAll = rows.size < scanLimit || scanLimit >= total || scanLimit >= MAX_POLICY_SCAN || !hasPolicyFilter
+            if (items.size >= limit || scannedAll) break
+            scanLimit = minOf(scanLimit * 2, total, MAX_POLICY_SCAN)
+        }
+
+        val adjustedTotal = if (hasPolicyFilter) items.size else total
+        return Result(items, adjustedTotal)
+    }
+
+    private companion object {
+        const val INITIAL_POLICY_SCAN = 500
+        const val MAX_POLICY_SCAN = 20_000
     }
 }

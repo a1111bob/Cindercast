@@ -81,6 +81,15 @@ class SettingsModel(
     val onClearImdb: () -> Unit,
     val updateStatus: io.github.ravindren_sm.openstream.data.UpdateStatus = io.github.ravindren_sm.openstream.data.UpdateStatus.Idle,
     val onCheckUpdates: () -> Unit = {},
+    val hiddenCategories: List<io.github.ravindren_sm.openstream.profiles.db.HiddenCategoryEntity> = emptyList(),
+    val onUnhideCategory: (io.github.ravindren_sm.openstream.profiles.db.HiddenCategoryEntity) -> Unit = {},
+    val backupSummary: String = "Save or restore profiles, favorites, watch history, and settings",
+    val onExportBackup: () -> Unit = {},
+    val onRestoreBackup: () -> Unit = {},
+    val onInstallUpdate: (() -> Unit)? = null,
+    val updateDownloading: Boolean = false,
+    val updateDownloadProgress: String? = null,
+    val updateInstallMessage: String? = null,
 )
 
 private class Row_(val title: String, val value: String, val action: String, val confirm: String? = null, val enabled: Boolean = true, val run: () -> Unit)
@@ -120,6 +129,26 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
             Row_("Order search by what you watch", if (model.orderByStats) "On" else "Off", if (model.orderByStats) "Turn off" else "Turn on", run = model.onToggleOrderByStats),
             Row_("Most watched", model.statsSummary, "Reset", "Reset what this profile has watched? Search goes back to the portal's order.", enabled = model.statsSummary != "Nothing yet", run = model.onResetStats),
         ),
+        "Hidden Categories" to if (model.hiddenCategories.isEmpty()) {
+            listOf(
+                Row_("No hidden categories", "Hide noisy categories via Menu in Live TV, Movies, or Shows", "", run = {}),
+            )
+        } else {
+            model.hiddenCategories.map { cat ->
+                val kindLabel = when (cat.kind) {
+                    "LIVE" -> "Live TV"
+                    "MOVIES" -> "Movies"
+                    "SHOWS" -> "Shows"
+                    else -> cat.kind
+                }
+                Row_(
+                    title = io.github.ravindren_sm.openstream.provider.PortalText.decodeEntities(cat.title),
+                    value = kindLabel,
+                    action = "Unhide",
+                    run = { model.onUnhideCategory(cat) },
+                )
+            }
+        },
         "Search & Index" to listOf(
             Row_("Use my search defaults everywhere", if (model.applyDefaultsEverywhere) "On · ${model.defaultsSummary}" else "Off", if (model.applyDefaultsEverywhere) "Turn off" else "Turn on", run = model.onToggleApplyDefaults),
             Row_("Title index (fast search and sorting)", indexValue, if (model.index.enabled) "Pause" else if (model.index.titles > 0) "Resume" else "Build",
@@ -150,18 +179,37 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
             Row_("Ratings on this device", "%,d of %,d titles with an IMDb id".format(model.imdbScored, model.imdbWithId), "Remove", "Remove the IMDb ratings from this device?", enabled = model.imdbScored > 0, run = model.onClearImdb),
             Row_("Poster cache", "${model.posterCacheMb} MB in use", "Clear", enabled = model.posterCacheMb > 0, run = model.onClearPosterCache),
         ),
-        "About" to listOf(
-            Row_("Current version", model.version.ifEmpty { "0.1.3" }, "", run = {}),
-            Row_("GitHub", "github.com/ravindren-sm/Cindercast", "", run = {}),
-            Row_("Updates", when (val u = model.updateStatus) {
+        "Backup & Restore" to listOf(
+            Row_("Export encrypted backup", model.backupSummary, "Export…", run = model.onExportBackup),
+            Row_("Restore from backup", "Restore profiles, favorites, watch history, and settings", "Restore…", run = model.onRestoreBackup),
+        ),
+        "About" to buildList {
+            add(Row_("Current version", model.version.ifEmpty { "0.1.3" }, "", run = {}))
+            add(Row_("GitHub", "github.com/ravindren-sm/Cindercast", "", run = {}))
+            add(Row_("Updates", when (val u = model.updateStatus) {
                 io.github.ravindren_sm.openstream.data.UpdateStatus.Idle -> "Check GitHub Releases for a newer version"
                 io.github.ravindren_sm.openstream.data.UpdateStatus.Checking -> "Checking GitHub…"
                 is io.github.ravindren_sm.openstream.data.UpdateStatus.UpToDate -> "Up to date (${u.version})"
                 is io.github.ravindren_sm.openstream.data.UpdateStatus.Available -> "Update available: ${u.version} (on GitHub Releases)"
                 is io.github.ravindren_sm.openstream.data.UpdateStatus.Failed -> u.message
             }, if (model.updateStatus is io.github.ravindren_sm.openstream.data.UpdateStatus.Checking) "" else "Check now",
-                enabled = model.updateStatus !is io.github.ravindren_sm.openstream.data.UpdateStatus.Checking, run = model.onCheckUpdates),
-        ),
+                enabled = model.updateStatus !is io.github.ravindren_sm.openstream.data.UpdateStatus.Checking, run = model.onCheckUpdates))
+            val avail = model.updateStatus as? io.github.ravindren_sm.openstream.data.UpdateStatus.Available
+            if (avail?.apkUrl != null && model.onInstallUpdate != null) {
+                val installValue = when {
+                    model.updateDownloading -> model.updateDownloadProgress ?: "Downloading update…"
+                    model.updateInstallMessage != null -> model.updateInstallMessage
+                    else -> "Download ${avail.apkName ?: "APK"} and open package installer"
+                }
+                add(Row_(
+                    title = "Release package (${avail.version})",
+                    value = installValue,
+                    action = if (model.updateDownloading) "Downloading…" else "Install update",
+                    enabled = !model.updateDownloading,
+                    run = model.onInstallUpdate,
+                ))
+            }
+        },
     )
     val active = sections.getOrElse(selectedSection) { sections.first() }
     Box(modifier.fillMaxSize()) {

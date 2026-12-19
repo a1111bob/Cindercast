@@ -48,6 +48,8 @@ class ProfileDraft(val id: Long, val name: String, val isKids: Boolean, val maxA
 /** The highest age a Kids profile may watch, as the choices an adult sees. G and PG is the default. */
 private val AGE_CHOICES = listOf(Choice("0", "G (all ages)"), Choice("${ParentalPolicy.DEFAULT_KIDS_MAX_AGE}", "G and PG"), Choice("13", "Up to PG-13"))
 
+private fun ageLabel(level: Int): String = AGE_CHOICES.firstOrNull { it.id == "$level" }?.label ?: "Up to age $level"
+
 private fun profileFocusId(i: Int) = "profile-$i"
 private const val ADD_ID = "profile-add"
 private const val MANAGE_ID = "profile-manage"
@@ -73,6 +75,9 @@ class ProfilesModel(
     val kidsAllowed: Set<String>,
     val onOpenKidsCategories: (ProfileInfo) -> Unit,
     val onToggleKidsCategory: (ProfileInfo, String) -> Unit,
+    val kidsAllowedCounts: Map<Long, Int> = emptyMap(),
+    val ratingPolicySummary: ((ProfileInfo) -> String)? = null,
+    val onEditRatingPolicy: ((ProfileInfo) -> Unit)? = null,
 )
 
 private enum class Mode { PICK, MANAGE, EDIT }
@@ -130,7 +135,7 @@ fun ProfilesScreen(model: ProfilesModel, memory: FocusMemory, startInManage: Boo
                         Row(Modifier.fillMaxWidth().padding(Spacing.S2), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.width(24.dp).height(24.dp).background(PROFILE_COLORS[p.colorIndex.mod(PROFILE_COLORS.size)]))
                             Text(p.name, style = Tokens.BodyLarge, color = Tokens.TextPrimary, modifier = Modifier.padding(start = Spacing.S2).width(500.dp), maxLines = 1)
-                            Text(if (p.isKids) "Kids" else "Adult", style = Tokens.Body, color = Tokens.TextSecondary, modifier = Modifier.weight(1f))
+                            Text(if (p.isKids) "Kids · ${ageLabel(p.maxAgeLevel)}" else "Adult", style = Tokens.Body, color = Tokens.TextSecondary, modifier = Modifier.weight(1f))
                             Text("Edit", style = Tokens.Body, color = Tokens.AccentPrimary)
                         }
                     }
@@ -153,8 +158,12 @@ fun ProfilesScreen(model: ProfilesModel, memory: FocusMemory, startInManage: Boo
         when (val d = dialog) {
             ProfileDialog.None -> Unit
             is ProfileDialog.KidsCategories -> ChoicePicker(
-                "Categories ${d.profile.name} can open", model.kidsChoices, model.kidsAllowed, multi = true,
-                note = "Kids see only the categories ticked here, and within them only titles with a known age label at or below the profile's limit.",
+                "Allowed categories for ${d.profile.name}", model.kidsChoices, model.kidsAllowed, multi = true,
+                note = if (model.kidsChoices.isEmpty()) {
+                    "Connect to your portal to load VOD categories. While the allowlist is empty, Kids browse and Search return no titles."
+                } else {
+                    "Kids see only the categories ticked here (in Movies, Shows, and Search), and only titles with a known age label at or below the profile's limit. Leaving all unticked shows no titles."
+                },
                 memory = memory, returnFocusId = "profile-kidscats", onToggle = { id -> model.onToggleKidsCategory(d.profile, id) }, onClose = { dialog = ProfileDialog.None },
             )
             is ProfileDialog.ConfirmDelete -> ChoicePicker(
@@ -202,9 +211,22 @@ private fun EditForm(
         FormRow("profile-type", "Type", if (kids) "Kids: limited titles, no Live TV" else "Adult", memory) { kids = !kids; if (kids) adult = false }
         FormRow("profile-color", "Colour", "Select to change", memory, swatch = PROFILE_COLORS[color.mod(PROFILE_COLORS.size)]) { color = (color + 1) % PROFILE_COLORS.size }
         if (kids) {
-            FormRow("profile-age", "Highest age label", AGE_CHOICES.firstOrNull { it.id == "$age" }?.label ?: "Up to age $age", memory) { agePicker = true }
-            if (existing != null) FormRow("profile-kidscats", "Categories it can open", "Select to choose", memory) { onKidsCategories(existing) }
-            else Text("Suggested kids categories are added automatically; change them here after saving.", style = Tokens.Body, color = Tokens.TextSecondary)
+            Text("Kid-safe allowlist & ratings policy", style = Tokens.TitleMedium, color = Tokens.AccentPrimary, modifier = Modifier.padding(top = Spacing.S2))
+            FormRow("profile-age", "Highest age label", ageLabel(age), memory) { agePicker = true }
+            if (existing != null) {
+                val allowedLabel = model.kidsAllowedCounts[existing.id]?.let { "$it categories allowed · Select to edit" }
+                    ?: "Select to edit allowlist"
+                FormRow("profile-kidscats", "Allowed categories", allowedLabel, memory) { onKidsCategories(existing) }
+                model.onEditRatingPolicy?.let { editRating ->
+                    FormRow("profile-ratingpolicy", "Minimum ratings policy", model.ratingPolicySummary?.invoke(existing) ?: "Configure rating floor", memory) { editRating(existing) }
+                }
+            } else {
+                Text("Suggested kids categories are added automatically on save; edit the allowlist here afterwards.", style = Tokens.Body, color = Tokens.TextSecondary)
+            }
+            Text(
+                "Kids mode hides Live TV and restricts Movies, Shows, and Search strictly to allowlisted categories and titles within the age limit. An empty allowlist returns zero titles.",
+                style = Tokens.Body, color = Tokens.TextSecondary,
+            )
         } else {
             FormRow("profile-adult", "Adult categories", if (adult) "Shown" else "Hidden", memory) { adult = !adult }
         }

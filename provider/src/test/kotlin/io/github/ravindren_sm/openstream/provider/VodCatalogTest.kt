@@ -186,4 +186,18 @@ class EpgParserTest {
         assertTrue(EpgParser.programmes(js(""""nope"""")).isEmpty())
         assertTrue(EpgParser.programmes(null).isEmpty())
     }
+
+    @Test fun `catch-up fields id, real_id, mark_archive and cmd are parsed and cmd stays out of toString`() {
+        val list = EpgParser.programmes(js("""{"total_items":2,"data":[
+            {"id":"901","name":"Past Match","start_timestamp":"1700000000","stop_timestamp":"1700003600","mark_archive":"1","cmd":"auto /archive/901.ts?secret=XYZ"},
+            {"real_id":"902","name":"Live News","start_timestamp":"1700003600","stop_timestamp":"1700007200","mark_archive":0}]}"""))
+        assertEquals(2, list.size)
+        assertEquals("901", list[0].id)
+        assertTrue(list[0].markArchive)
+        assertEquals("auto /archive/901.ts?secret=XYZ", list[0].archiveCmd)
+        assertFalse(list[0].toString().contains("secret=XYZ"))
+        assertEquals("902", list[1].id)
+        assertFalse(list[1].markArchive)
+        assertNull(list[1].archiveCmd)
+    }
 }

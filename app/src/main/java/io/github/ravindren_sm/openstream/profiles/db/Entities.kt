@@ -200,3 +200,70 @@ data class TitleTagEntity(
 /** The part of a tag a Kids profile needs. */
 data class KidsTagRow(val id: String, val certAge: Int?, val flagged: Boolean)
 
+/** A scheduled Live Sports alert/reminder for an upcoming game or programme. */
+@Entity(
+    tableName = "sports_reminders",
+    primaryKeys = ["profileId", "reminderId"],
+    foreignKeys = [ForeignKey(ProfileEntity::class, ["id"], ["profileId"], onDelete = CASCADE)],
+    indices = [Index("profileId")],
+)
+data class SportsReminderEntity(
+    val profileId: Long,
+    /** "${channelId}:${startSec}". */
+    val reminderId: String,
+    val channelId: String,
+    val channelNumber: String,
+    val channelName: String,
+    val channelCmd: String?,
+    val programmeName: String,
+    val startSec: Long,
+    val stopSec: Long,
+    val leadMinutes: Int = 5,
+    val triggered: Boolean = false,
+    val dismissed: Boolean = false,
+)
+
+/** A portal category hidden by one profile. [kind] is "LIVE", "MOVIES", or "SHOWS". */
+@Entity(
+    tableName = "hidden_categories",
+    primaryKeys = ["profileId", "kind", "categoryId"],
+    foreignKeys = [ForeignKey(ProfileEntity::class, ["id"], ["profileId"], onDelete = CASCADE)],
+    indices = [Index("profileId")],
+)
+data class HiddenCategoryEntity(
+    val profileId: Long,
+    val kind: String,
+    val categoryId: String,
+    val title: String,
+)
+
+/** A user-created custom channel group ("Kids", "News", "Sunday Football", etc.) per profile. */
+@Entity(
+    tableName = "custom_channel_groups",
+    foreignKeys = [ForeignKey(ProfileEntity::class, ["id"], ["profileId"], onDelete = CASCADE)],
+    indices = [Index("profileId")],
+)
+data class CustomChannelGroupEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val profileId: Long,
+    val name: String,
+    val position: Int,
+)
+
+/** One live channel assigned to a [CustomChannelGroupEntity]. */
+@Entity(
+    tableName = "custom_channel_group_members",
+    primaryKeys = ["groupId", "channelId"],
+    foreignKeys = [ForeignKey(CustomChannelGroupEntity::class, ["id"], ["groupId"], onDelete = CASCADE)],
+    indices = [Index("groupId")],
+)
+data class CustomChannelGroupMemberEntity(
+    val groupId: Long,
+    val channelId: String,
+    val channelNumber: String,
+    val channelName: String,
+    val playCmd: String?,
+    val logo: String?,
+    val position: Int,
+)
+

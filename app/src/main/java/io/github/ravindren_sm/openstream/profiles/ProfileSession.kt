@@ -13,6 +13,7 @@ class RoomHistoryRecorder(
     private val scope: CoroutineScope,
 ) : HistoryRecorder {
     override fun record(target: PlayTarget, positionMs: Long, durationMs: Long) {
+        if (target.kind == "CATCHUP") return                       // catch-up playback never writes to VOD history / Continue Watching
         val profile = profileId()
         if (profile <= 0L) return                                  // no profile yet: nothing to attach it to
         val cmd = target.file.playableCmd

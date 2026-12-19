@@ -58,8 +58,13 @@ private fun Format.textType(): String? {
 }
 
 /** The playable audio tracks of [tracks], with the one in use marked. Empty or one entry means there is nothing to choose. */
+@JvmOverloads
 @androidx.annotation.OptIn(UnstableApi::class)
-fun audioChoices(player: Player, tracks: Tracks): List<TrackChoice> {
+fun audioChoices(
+    player: Player,
+    tracks: Tracks,
+    onSelected: ((lang: String?, label: String?) -> Unit)? = null,
+): List<TrackChoice> {
     val out = mutableListOf<TrackChoice>()
     var ordinal = 0
     for (group in tracks.groups) {
@@ -67,12 +72,15 @@ fun audioChoices(player: Player, tracks: Tracks): List<TrackChoice> {
         for (i in 0 until group.length) {
             if (!group.isTrackSupported(i)) continue
             ordinal++
-            val info = group.getTrackFormat(i).toTrackInfo(text = false)
-            out += TrackChoice(TrackLabels.title(info, ordinal), TrackLabels.audioTags(info), group.isTrackSelected(i)) {
+            val fmt = group.getTrackFormat(i)
+            val info = fmt.toTrackInfo(text = false)
+            val title = TrackLabels.title(info, ordinal)
+            out += TrackChoice(title, TrackLabels.audioTags(info), group.isTrackSelected(i)) {
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                     .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
                     .build()
+                onSelected?.invoke(fmt.language, fmt.label ?: title)
             }
         }
     }
@@ -80,13 +88,19 @@ fun audioChoices(player: Player, tracks: Tracks): List<TrackChoice> {
 }
 
 /** "Off" first, then the playable text tracks (side-loaded files, captions, DVB). */
+@JvmOverloads
 @androidx.annotation.OptIn(UnstableApi::class)
-fun subtitleChoices(player: Player, tracks: Tracks): List<TrackChoice> {
+fun subtitleChoices(
+    player: Player,
+    tracks: Tracks,
+    onSelected: ((lang: String?, label: String?, disabled: Boolean) -> Unit)? = null,
+): List<TrackChoice> {
     val out = mutableListOf<TrackChoice>()
     val anySelected = tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
     val disabled = C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes
     out += TrackChoice("Off", emptyList(), selected = disabled || !anySelected) {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+        onSelected?.invoke(null, null, true)
     }
     var ordinal = 0
     for (group in tracks.groups) {
@@ -94,12 +108,15 @@ fun subtitleChoices(player: Player, tracks: Tracks): List<TrackChoice> {
         for (i in 0 until group.length) {
             if (!group.isTrackSupported(i)) continue
             ordinal++
-            val info = group.getTrackFormat(i).toTrackInfo(text = true)
-            out += TrackChoice(TrackLabels.title(info, ordinal), TrackLabels.textTags(info), group.isTrackSelected(i) && !disabled) {
+            val fmt = group.getTrackFormat(i)
+            val info = fmt.toTrackInfo(text = true)
+            val title = TrackLabels.title(info, ordinal)
+            out += TrackChoice(title, TrackLabels.textTags(info), group.isTrackSelected(i) && !disabled) {
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                     .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
                     .build()
+                onSelected?.invoke(fmt.language, fmt.label ?: title, false)
             }
         }
     }
@@ -108,12 +125,16 @@ fun subtitleChoices(player: Player, tracks: Tracks): List<TrackChoice> {
 
 private fun audioRowId(i: Int) = "ls-audio-$i"
 private fun subtitleRowId(i: Int) = "ls-sub-$i"
+private const val SLEEP_ID = "ls-sleep"
+private const val SPEED_ID = "ls-speed"
+private const val MINI_ID = "ls-mini"
+private const val MULTIVIEW_ID = "ls-multiview"
 private const val DONE_ID = "ls-done"
 
 /**
  * The right-hand drawer shared by the live and movie players: audio tracks on one side, subtitles on the other,
- * a check on what is playing, a summary line and Done. Focus cannot leave the drawer (the player's keys are
- * ignored while it is open), and Select on a row switches at once.
+ * a check on what is playing, optional quick player actions (sleep timer, speed, mini-player, multi-view), and Done.
+ * Focus cannot leave the drawer (the player's keys are ignored while it is open), and Select on a row switches at once.
  */
 @Composable
 fun LanguageSubtitlesOverlay(
@@ -122,12 +143,18 @@ fun LanguageSubtitlesOverlay(
     memory: FocusMemory,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSleepTimer: (() -> Unit)? = null,
+    sleepTimerLabel: String? = null,
+    onMinimizeToMiniPlayer: (() -> Unit)? = null,
+    onOpenMultiView: (() -> Unit)? = null,
+    speedLabel: String? = null,
+    onCycleSpeed: (() -> Unit)? = null,
 ) {
     LaunchedEffect(Unit) {
         withFrameNanos { }
         val first = audio.indexOfFirst { it.selected }.takeIf { it >= 0 }?.let(::audioRowId)
             ?: subtitles.indexOfFirst { it.selected }.takeIf { it >= 0 }?.let(::subtitleRowId)
-        memory.tryFocusFirst(first, DONE_ID)
+        memory.tryFocusFirst(first, SLEEP_ID, SPEED_ID, MINI_ID, MULTIVIEW_ID, DONE_ID)
     }
 
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
@@ -152,6 +179,33 @@ fun LanguageSubtitlesOverlay(
                 ),
                 style = Tokens.Body, color = Tokens.TextSecondary, maxLines = 1,
             )
+            val hasActions = onOpenSleepTimer != null || onCycleSpeed != null || onMinimizeToMiniPlayer != null || onOpenMultiView != null
+            if (hasActions) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.S2)) {
+                    onOpenSleepTimer?.let { openSleep ->
+                        OsFocusable(id = SLEEP_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = openSleep) { _ ->
+                            val lbl = sleepTimerLabel?.let { "Sleep: $it" } ?: "Sleep timer"
+                            Text(lbl, style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                        }
+                    }
+                    onCycleSpeed?.let { cycle ->
+                        OsFocusable(id = SPEED_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = cycle) { _ ->
+                            val lbl = speedLabel?.let { "Speed: $it" } ?: "Speed"
+                            Text(lbl, style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                        }
+                    }
+                    onMinimizeToMiniPlayer?.let { minimize ->
+                        OsFocusable(id = MINI_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = minimize) { _ ->
+                            Text("Mini-player", style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                        }
+                    }
+                    onOpenMultiView?.let { openMv ->
+                        OsFocusable(id = MULTIVIEW_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = openMv) { _ ->
+                            Text("Multi-view", style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                        }
+                    }
+                }
+            }
             OsFocusable(id = DONE_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onDone) { _ ->
                 Text("Done", style = Tokens.TitleMedium, color = Tokens.TextPrimary,
                     modifier = Modifier.padding(horizontal = Spacing.S4, vertical = Spacing.S1))

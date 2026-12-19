@@ -12,6 +12,7 @@ interface ProfileDao {
     @Insert suspend fun insert(profile: ProfileEntity): Long
     @Update suspend fun update(profile: ProfileEntity)
     @Query("DELETE FROM profiles WHERE id = :id") suspend fun delete(id: Long)
+    @Query("DELETE FROM profiles") suspend fun deleteAll()
     @Query("SELECT * FROM profiles ORDER BY id") suspend fun all(): List<ProfileEntity>
     @Query("SELECT * FROM profiles WHERE id = :id") suspend fun byId(id: Long): ProfileEntity?
     @Query("SELECT COUNT(*) FROM profiles") suspend fun count(): Int
@@ -21,6 +22,7 @@ interface ProfileDao {
 interface HouseholdDao {
     @Query("SELECT * FROM household WHERE id = 1") suspend fun get(): HouseholdEntity?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(row: HouseholdEntity)
+    @Query("DELETE FROM household") suspend fun clear()
 }
 
 @Dao
@@ -40,7 +42,12 @@ interface FavoriteDao {
 @Dao
 interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(h: HistoryEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putAll(items: List<HistoryEntity>)
     @Query("SELECT * FROM history WHERE profileId = :profileId AND resumeKey = :key") suspend fun get(profileId: Long, key: String): HistoryEntity?
+    @Query("SELECT * FROM history WHERE profileId = :profileId AND titleId = :titleId ORDER BY updatedAt DESC")
+    suspend fun forTitle(profileId: Long, titleId: String): List<HistoryEntity>
+    @Query("SELECT * FROM history WHERE profileId = :profileId ORDER BY updatedAt DESC")
+    suspend fun all(profileId: Long): List<HistoryEntity>
     @Query("SELECT * FROM history WHERE profileId = :profileId AND completed = 0 ORDER BY updatedAt DESC LIMIT :limit")
     suspend fun unfinished(profileId: Long, limit: Int): List<HistoryEntity>
     @Query("SELECT * FROM history WHERE profileId = :profileId ORDER BY updatedAt DESC LIMIT :limit")
@@ -63,6 +70,8 @@ interface PinnedCategoryDao {
     suspend fun remove(profileId: Long, kind: String, categoryId: String)
     @Query("SELECT * FROM pinned_categories WHERE profileId = :profileId AND kind = :kind ORDER BY position")
     suspend fun list(profileId: Long, kind: String): List<PinnedCategoryEntity>
+    @Query("SELECT * FROM pinned_categories WHERE profileId = :profileId ORDER BY kind, position")
+    suspend fun all(profileId: Long): List<PinnedCategoryEntity>
 }
 
 @Dao
@@ -79,6 +88,8 @@ interface RecentSearchDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(r: RecentSearchEntity)
     @Query("SELECT * FROM recent_searches WHERE profileId = :profileId ORDER BY lastUsedAt DESC LIMIT :limit")
     suspend fun recent(profileId: Long, limit: Int): List<RecentSearchEntity>
+    @Query("SELECT * FROM recent_searches WHERE profileId = :profileId ORDER BY lastUsedAt DESC")
+    suspend fun all(profileId: Long): List<RecentSearchEntity>
     @Query("DELETE FROM recent_searches WHERE profileId = :profileId") suspend fun clear(profileId: Long)
     @Query("DELETE FROM recent_searches WHERE profileId = :profileId AND text = :text") suspend fun remove(profileId: Long, text: String)
 }
@@ -188,10 +199,13 @@ interface CatalogIndexDao {
 @Dao
 interface ViewingStatDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(e: ViewingStatEntity): Long
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putAll(items: List<ViewingStatEntity>)
     @Query("UPDATE viewing_stats SET count = count + 1, lastAt = :now, label = :label WHERE profileId = :profileId AND kind = :kind AND `key` = :key")
     suspend fun bump(profileId: Long, kind: String, key: String, label: String, now: Long): Int
     @Query("SELECT * FROM viewing_stats WHERE profileId = :profileId AND kind = :kind ORDER BY count DESC, lastAt DESC LIMIT :limit")
     suspend fun top(profileId: Long, kind: String, limit: Int): List<ViewingStatEntity>
+    @Query("SELECT * FROM viewing_stats WHERE profileId = :profileId")
+    suspend fun all(profileId: Long): List<ViewingStatEntity>
     @Query("DELETE FROM viewing_stats WHERE profileId = :profileId") suspend fun clear(profileId: Long)
 }
 
@@ -220,5 +234,48 @@ interface TitleTagDao {
     @Query("SELECT COUNT(*) FROM title_tags WHERE certAge IS NOT NULL") suspend fun graded(): Int
     @Query("SELECT id, certAge, flagged FROM title_tags WHERE certAge IS NOT NULL OR flagged = 1") suspend fun kidsView(): List<KidsTagRow>
     @Query("DELETE FROM title_tags") suspend fun clear()
+}
+
+@Dao
+interface ReminderDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(r: SportsReminderEntity)
+    @Query("DELETE FROM sports_reminders WHERE profileId = :profileId AND reminderId = :reminderId")
+    suspend fun remove(profileId: Long, reminderId: String)
+    @Query("SELECT * FROM sports_reminders WHERE profileId = :profileId AND dismissed = 0 ORDER BY startSec ASC")
+    suspend fun activeForProfile(profileId: Long): List<SportsReminderEntity>
+    @Query("SELECT * FROM sports_reminders WHERE profileId = :profileId ORDER BY startSec ASC")
+    suspend fun allForProfile(profileId: Long): List<SportsReminderEntity>
+    @Query("UPDATE sports_reminders SET triggered = 1 WHERE profileId = :profileId AND reminderId = :reminderId")
+    suspend fun markTriggered(profileId: Long, reminderId: String)
+    @Query("UPDATE sports_reminders SET dismissed = 1 WHERE profileId = :profileId AND reminderId = :reminderId")
+    suspend fun markDismissed(profileId: Long, reminderId: String)
+    @Query("DELETE FROM sports_reminders WHERE stopSec < :beforeSec")
+    suspend fun pruneExpired(beforeSec: Long)
+}
+
+@Dao
+interface HiddenCategoryDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(c: HiddenCategoryEntity)
+    @Query("DELETE FROM hidden_categories WHERE profileId = :profileId AND kind = :kind AND categoryId = :categoryId")
+    suspend fun remove(profileId: Long, kind: String, categoryId: String)
+    @Query("SELECT * FROM hidden_categories WHERE profileId = :profileId ORDER BY kind, title")
+    suspend fun list(profileId: Long): List<HiddenCategoryEntity>
+    @Query("SELECT * FROM hidden_categories WHERE profileId = :profileId AND kind = :kind ORDER BY title")
+    suspend fun listByKind(profileId: Long, kind: String): List<HiddenCategoryEntity>
+}
+
+@Dao
+interface CustomGroupDao {
+    @Insert suspend fun insertGroup(g: CustomChannelGroupEntity): Long
+    @Query("DELETE FROM custom_channel_groups WHERE id = :groupId") suspend fun deleteGroup(groupId: Long)
+    @Query("SELECT * FROM custom_channel_groups WHERE profileId = :profileId ORDER BY position, id")
+    suspend fun groups(profileId: Long): List<CustomChannelGroupEntity>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putMember(m: CustomChannelGroupMemberEntity)
+    @Query("DELETE FROM custom_channel_group_members WHERE groupId = :groupId AND channelId = :channelId")
+    suspend fun removeMember(groupId: Long, channelId: String)
+    @Query("SELECT * FROM custom_channel_group_members WHERE groupId = :groupId ORDER BY position, channelName")
+    suspend fun members(groupId: Long): List<CustomChannelGroupMemberEntity>
+    @Query("SELECT m.* FROM custom_channel_group_members m INNER JOIN custom_channel_groups g ON g.id = m.groupId WHERE g.profileId = :profileId ORDER BY g.position, m.position")
+    suspend fun allMembersForProfile(profileId: Long): List<CustomChannelGroupMemberEntity>
 }
 

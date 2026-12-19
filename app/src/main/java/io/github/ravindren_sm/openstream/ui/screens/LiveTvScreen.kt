@@ -1,6 +1,7 @@
 package io.github.ravindren_sm.openstream.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,11 +15,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -29,37 +33,42 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import io.github.ravindren_sm.openstream.data.CatalogResult
-import io.github.ravindren_sm.openstream.data.LiveCatalog
+import io.github.ravindren_sm.openstream.data.ChannelGroup
+import io.github.ravindren_sm.openstream.data.ChannelGrouping
 import io.github.ravindren_sm.openstream.data.ChannelLogoUrl
 import io.github.ravindren_sm.openstream.data.ChannelNames
 import io.github.ravindren_sm.openstream.data.ChannelSort
 import io.github.ravindren_sm.openstream.data.ChannelSorting
+import io.github.ravindren_sm.openstream.data.GuideLoader
+import io.github.ravindren_sm.openstream.data.LiveCatalog
 import io.github.ravindren_sm.openstream.data.LivePlayback
 import io.github.ravindren_sm.openstream.data.PagedChannels
 import io.github.ravindren_sm.openstream.data.SortStatus
+import io.github.ravindren_sm.openstream.data.StreamHealthRegistry
+import io.github.ravindren_sm.openstream.profiles.db.CustomChannelGroupEntity
+import io.github.ravindren_sm.openstream.profiles.db.CustomChannelGroupMemberEntity
 import io.github.ravindren_sm.openstream.provider.EpgProgramme
+import io.github.ravindren_sm.openstream.provider.LiveChannel
+import io.github.ravindren_sm.openstream.provider.LiveGenre
 import io.github.ravindren_sm.openstream.provider.PortalText
 import io.github.ravindren_sm.openstream.ui.components.ChannelLogo
 import io.github.ravindren_sm.openstream.ui.components.ChannelPreview
 import io.github.ravindren_sm.openstream.ui.components.Choice
 import io.github.ravindren_sm.openstream.ui.components.ChoicePicker
-import io.github.ravindren_sm.openstream.ui.components.NowNextBlock
-import io.github.ravindren_sm.openstream.ui.components.QualityBadge
-import io.github.ravindren_sm.openstream.provider.LiveChannel
-import io.github.ravindren_sm.openstream.provider.LiveGenre
 import io.github.ravindren_sm.openstream.ui.components.FocusVariant
 import io.github.ravindren_sm.openstream.ui.components.HEART
+import io.github.ravindren_sm.openstream.ui.components.NowNextBlock
 import io.github.ravindren_sm.openstream.ui.components.OsFocusable
+import io.github.ravindren_sm.openstream.ui.components.QualityBadge
+import io.github.ravindren_sm.openstream.ui.components.TextEntryDialog
 import io.github.ravindren_sm.openstream.ui.components.onMenuKey
 import io.github.ravindren_sm.openstream.ui.focus.FocusMemory
 import io.github.ravindren_sm.openstream.ui.focus.enterAt
+import io.github.ravindren_sm.openstream.ui.theme.Radii
 import io.github.ravindren_sm.openstream.ui.theme.Spacing
 import io.github.ravindren_sm.openstream.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableLongStateOf
-import io.github.ravindren_sm.openstream.data.GuideLoader
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -71,7 +80,7 @@ sealed interface GenresState {
 
 /**
  * Everything the Live TV screen needs to survive opening a channel and coming back: the genres,
- * the selected genre, the channels loaded so far and both scroll positions. Held by the app shell,
+ * the selected genre (or custom group), the channels loaded so far and both scroll positions. Held by the app shell,
  * not by the screen, so leaving the screen does not throw the loaded pages away.
  */
 class LiveBrowseState(private val catalog: LiveCatalog) {
@@ -80,11 +89,6 @@ class LiveBrowseState(private val catalog: LiveCatalog) {
     /** Called with the id of a group the viewer picked, so the shell can keep it. */
     var onGroupChosen: (String) -> Unit = {}
 
-    /**
-     * Every group the portal lists, and the ones shown (the saved search defaults can hide groups by language). Compose state:
-     * the shell derives the Sports rail and the background NFL search's groups from it, and as a plain field the shell did
-     * not redraw when it filled (the NFL search then waited for some unrelated redraw, 42 s in one run).
-     */
     var genresState: GenresState by mutableStateOf(GenresState.Loading)
         private set
     val allGenres: List<LiveGenre> get() = (genresState as? GenresState.Loaded)?.all.orEmpty()
@@ -93,6 +97,8 @@ class LiveBrowseState(private val catalog: LiveCatalog) {
     val genresLoaded: Boolean get() = genresState is GenresState.Loaded
     val genresError: String? get() = (genresState as? GenresState.Failed)?.message
     var selected: Int by mutableIntStateOf(0)
+        private set
+    var selectedCustomGroupId: Long? by mutableStateOf(null)
         private set
     /** The selected group in the portal's own order (by channel number), loaded a page at a time. */
     var numbered: PagedChannels by mutableStateOf(PagedChannels { CatalogResult.Failed(LiveCatalog.NOT_CONNECTED) })
@@ -119,7 +125,6 @@ class LiveBrowseState(private val catalog: LiveCatalog) {
     fun loadGenres() {
         when (val r = catalog.genres()) {
             is CatalogResult.Ok -> androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-                // One step for the screen: the groups and the group shown change together, so focus never lands on "All" first.
                 genresState = GenresState.Loaded(all = r.value, visible = r.value.filter(groupFilter))
                 select(rememberedIndex(), resetScroll = false, chosen = false)
             }
@@ -142,11 +147,36 @@ class LiveBrowseState(private val catalog: LiveCatalog) {
     fun select(index: Int, resetScroll: Boolean = true, chosen: Boolean = true) {
         val genre = genres.getOrNull(index) ?: return
         selected = index
+        selectedCustomGroupId = null
         if (chosen) onGroupChosen(genre.id)
         numbered = PagedChannels { page -> catalog.channels(genre.id, page) }
         channels = numbered
         sortStatus = SortStatus.Idle
         if (resetScroll) channelListState.requestScrollToItem(0)
+    }
+
+    /** Selects [genre] by id even if the visible rail was filtered further (e.g., hidden categories). */
+    fun selectGenre(genre: LiveGenre, resetScroll: Boolean = true, chosen: Boolean = true) {
+        val idx = genres.indexOfFirst { it.id == genre.id }
+        if (idx >= 0) {
+            select(idx, resetScroll, chosen)
+        } else {
+            selectedCustomGroupId = null
+            if (chosen) onGroupChosen(genre.id)
+            numbered = PagedChannels { page -> catalog.channels(genre.id, page) }
+            channels = numbered
+            sortStatus = SortStatus.Idle
+            if (resetScroll) channelListState.requestScrollToItem(0)
+        }
+    }
+
+    fun selectCustomGroup(groupId: Long, resetScroll: Boolean = true) {
+        selectedCustomGroupId = groupId
+        if (resetScroll) channelListState.requestScrollToItem(0)
+    }
+
+    fun clearCustomGroupSelection() {
+        selectedCustomGroupId = null
     }
 
     /** Chooses the order of the channel list. A to Z is carried out by [sortFully], which the screen runs. */
@@ -160,9 +190,7 @@ class LiveBrowseState(private val catalog: LiveCatalog) {
 
     /**
      * Carries out an A to Z sort of the selected group: loads every page of it (up to [ChannelSorting.CAP] channels; a bigger
-     * group stays in the portal's order and [sortStatus] says so), then replaces [channels] by a sorted copy. Suspends while
-     * pages load, so call it from an effect that is cancelled when the group or the sort changes. Returns true when [channels]
-     * was replaced (the caller then puts the list back at the top).
+     * group stays in the portal's order and [sortStatus] says so), then replaces [channels] by a sorted copy.
      */
     suspend fun sortFully(): Boolean {
         if (sort != ChannelSort.NAME) return false
@@ -176,11 +204,9 @@ class LiveBrowseState(private val catalog: LiveCatalog) {
             val before = source.items.size
             withContext(Dispatchers.IO) { source.loadNext() }
             source.error?.let { sortStatus = SortStatus.Failed(it); return false }
-            // Another loader (the list's own paging) may hold the page: wait for it rather than spin.
             if (source.items.size == before && !source.exhausted) delay(50)
         }
         val sorted = withContext(Dispatchers.Default) { ChannelSorting.byName(source.items) }
-        // The shown list changes only if this is still the group and the order that was asked for.
         if (source !== numbered || sort != ChannelSort.NAME) return false
         channels = withContext(Dispatchers.Default) { PagedChannels.fixed(sorted) }
         sortStatus = SortStatus.Done
@@ -190,9 +216,11 @@ class LiveBrowseState(private val catalog: LiveCatalog) {
 
 /** Focus ids: the genre rail and the channel list use position, so Back can return to the exact row. */
 fun genreFocusId(index: Int) = "genre-$index"
+fun customGenreFocusId(groupId: Long) = "custom-genre-$groupId"
 fun channelFocusId(index: Int) = "channel-$index"
-/** The Sort button above the channel list. */
+/** The Sort and Mini-player buttons above the channel list. */
 const val LIVE_SORT_ID = "live-sort"
+const val LIVE_MINI_PLAYER_ID = "live-mini-player"
 
 /** How near the end of the loaded channels the user gets before the next page is requested. */
 private const val PREFETCH_ROWS = 6
@@ -201,13 +229,16 @@ private const val PREFETCH_ROWS = 6
 private val RAIL_WIDTH = 400.dp
 private val PANEL_WIDTH = 480.dp
 
+private sealed interface LiveMenuTarget {
+    data class Genre(val genre: LiveGenre, val focusId: String) : LiveMenuTarget
+    data class CustomGroup(val group: CustomChannelGroupEntity, val focusId: String) : LiveMenuTarget
+    data class Channel(val group: ChannelGroup, val focusId: String) : LiveMenuTarget
+}
+
 /**
- * Live TV: genre rail on the left, channels of the selected genre in the middle, loaded a server
- * page at a time as the user scrolls, and a side panel for the focused channel on the right: a muted
- * live picture, its name and number, what is on now and next, and a hint. [connected] is whether the
- * portal session is ready; the genres are fetched once it is. Selecting a channel calls
- * [onOpenChannel] with its position. The panel needs [playback] (without it the list uses the full
- * width) and is never focusable: Left from the list goes to the rail, Right from the rail enters the list.
+ * Live TV: custom channel groups + portal genre rail on the left, duplicate-collapsed channels of the selected
+ * group in the middle (picking the best working feed in `4K -> FHD -> HD -> SD` order), and a side panel for the
+ * focused channel on the right.
  */
 @Composable
 fun LiveTvScreen(
@@ -217,7 +248,7 @@ fun LiveTvScreen(
     onOpenChannel: (index: Int, channel: LiveChannel) -> Unit,
     isFavorite: (LiveChannel) -> Boolean = { false },
     onToggleFavorite: (LiveChannel) -> Unit = {},
-    /** The group shown as a row on Home; Menu on a group in the rail pins it (one at a time) or unpins it. */
+    /** The group shown as a row on Home; Menu on a group in the rail opens Pin/Hide options. */
     pinnedGenreId: String? = null,
     onTogglePinGenre: (LiveGenre) -> Unit = {},
     /** When set, each channel row also shows what is on now and next (read from the portal as rows appear). */
@@ -226,11 +257,27 @@ fun LiveTvScreen(
     playback: LivePlayback? = null,
     /** The portal address, to resolve channel logos that are sent as paths or file names. */
     portalUrl: String = "",
+    healthRegistry: StreamHealthRegistry? = null,
+    onOpenChannelGroup: ((group: ChannelGroup, groups: List<ChannelGroup>, index: Int) -> Unit)? = null,
+    onOpenMultiView: ((LiveChannel) -> Unit)? = null,
+    hiddenCategoryIds: Set<String> = emptySet(),
+    onHideCategory: (LiveGenre) -> Unit = {},
+    customGroups: List<CustomChannelGroupEntity> = emptyList(),
+    customGroupMembers: List<CustomChannelGroupMemberEntity> = emptyList(),
+    pinnedCustomGroupIds: Set<Long> = emptySet(),
+    onCreateCustomGroup: (name: String, initialChannel: LiveChannel?) -> Unit = { _, _ -> },
+    onToggleChannelInCustomGroup: (groupId: Long, channel: LiveChannel, add: Boolean) -> Unit = { _, _, _ -> },
+    onTogglePinCustomGroup: (CustomChannelGroupEntity) -> Unit = {},
+    onDeleteCustomGroup: (CustomChannelGroupEntity) -> Unit = {},
+    miniPlayerActive: Boolean = false,
+    onFocusMiniPlayer: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     var picking by remember { mutableStateOf(false) }
-    // The channel under focus, for the side panel (set and cleared by the rows' focus changes, as in Sports).
+    var menuTarget by remember { mutableStateOf<LiveMenuTarget?>(null) }
+    var creatingGroupFor by remember { mutableStateOf<LiveChannel?>(null) }
+    var createGroupDialogOpen by remember { mutableStateOf(false) }
     var focusedChannel: LiveChannel? by remember { mutableStateOf(null) }
     var nowSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); nowSec = System.currentTimeMillis() / 1000 } }
@@ -239,128 +286,457 @@ fun LiveTvScreen(
     LaunchedEffect(connected) {
         if (connected && !state.genresLoaded) withContext(Dispatchers.IO) { state.loadGenres() }
     }
-    // A to Z: loads the whole (small enough) group in the background, then swaps in the sorted copy. Restarts when the group or
-    // the choice changes, and stops when the screen is left (it resumes on return).
     LaunchedEffect(state.numbered, state.sortRequest, state.genresLoaded) {
         focusedChannel = null
         if (!state.genresLoaded || state.sort != ChannelSort.NAME) return@LaunchedEffect
         if (state.sortFully()) {
-            // The rows were replaced: start at the top, and if focus was on a row of the old order keep it in the list.
             val inList = memory.focusedId?.startsWith("channel-") == true
             state.channelListState.scrollToItem(0)
             if (inList) { withFrameNanos { }; withFrameNanos { }; memory.tryFocus(channelFocusId(0)) }
         }
     }
 
+    val visibleGenres = remember(state.genresState, hiddenCategoryIds) {
+        state.genres.filterNot { it.id in hiddenCategoryIds }
+    }
+    val selectedGenreId = state.genres.getOrNull(state.selected)?.id
+    val selectedVisibleIdx = visibleGenres.indexOfFirst { it.id == selectedGenreId }.coerceAtLeast(0)
+    val activeCustomGroup = customGroups.firstOrNull { it.id == state.selectedCustomGroupId }
+    val activeRailListIndex = activeCustomGroup?.let { cg ->
+        customGroups.indexOfFirst { it.id == cg.id }.takeIf { it >= 0 }
+    } ?: (customGroups.size + selectedVisibleIdx)
+    val enterRailFocusId = activeCustomGroup?.let { customGenreFocusId(it.id) } ?: genreFocusId(selectedVisibleIdx)
+
+    LaunchedEffect(state.genresState, hiddenCategoryIds) {
+        if (state.genresLoaded && state.selectedCustomGroupId == null && selectedGenreId != null && selectedGenreId in hiddenCategoryIds) {
+            visibleGenres.firstOrNull()?.let { state.selectGenre(it, resetScroll = false, chosen = false) }
+        }
+    }
+
     Box(modifier.fillMaxSize()) {
-    Row(
-        Modifier.fillMaxSize()
-            // Down from the tab bar lands on the group being watched.
-            .enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down)) { genreFocusId(state.selected) }
-            .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
-    ) {
-        // ---- genre rail ----
-        Column(Modifier.width(RAIL_WIDTH).fillMaxHeight()) {
-            when (val gs = state.genresState) {
-                // Left from a channel comes back to the group being watched, not to whichever group is level with the channel.
-                is GenresState.Loaded -> LazyColumn(state = state.genreListState, verticalArrangement = Arrangement.spacedBy(Spacing.S1),
-                    modifier = Modifier
-                        // Leaving the rail with the group being watched scrolled out of view (the viewer looked further down
-                        // without choosing): bring it back, so Left returns to it rather than to the group beside the channel.
-                        .onFocusChanged { f ->
-                            val rail = state.genreListState
-                            if (!f.hasFocus && rail.layoutInfo.visibleItemsInfo.none { it.index == state.selected }) {
-                                rail.requestScrollToItem((state.selected - 3).coerceAtLeast(0))
+        Row(
+            Modifier.fillMaxSize()
+                .enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down)) { enterRailFocusId }
+                .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
+        ) {
+            // ---- genre + custom group rail ----
+            Column(Modifier.width(RAIL_WIDTH).fillMaxHeight()) {
+                when (val gs = state.genresState) {
+                    is GenresState.Loaded -> LazyColumn(
+                        state = state.genreListState,
+                        verticalArrangement = Arrangement.spacedBy(Spacing.S1),
+                        modifier = Modifier
+                            .onFocusChanged { f ->
+                                val rail = state.genreListState
+                                if (!f.hasFocus && rail.layoutInfo.visibleItemsInfo.none { it.index == activeRailListIndex }) {
+                                    rail.requestScrollToItem((activeRailListIndex - 3).coerceAtLeast(0))
+                                }
+                            }
+                            .enterAt(memory) { enterRailFocusId },
+                    ) {
+                        if (customGroups.isNotEmpty()) {
+                            itemsIndexed(customGroups, key = { _, cg -> "cg:${cg.id}" }) { _, cg ->
+                                val id = customGenreFocusId(cg.id)
+                                val selected = state.selectedCustomGroupId == cg.id
+                                val pinned = cg.id in pinnedCustomGroupIds
+                                OsFocusable(
+                                    id = id, memory = memory, variant = FocusVariant.ROW,
+                                    modifier = Modifier.fillMaxWidth().onMenuKey {
+                                        menuTarget = LiveMenuTarget.CustomGroup(cg, id)
+                                    },
+                                    onSelect = { state.selectCustomGroup(cg.id) },
+                                ) { _ ->
+                                    Text(
+                                        cg.name + if (pinned) "  ✓" else "",
+                                        style = Tokens.BodyLarge,
+                                        color = if (selected) Tokens.AccentPrimary else Tokens.TextPrimary,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp),
+                                    )
+                                }
                             }
                         }
-                        .enterAt(memory) { genreFocusId(state.selected) }) {
-                    itemsIndexed(gs.visible, key = { _, g -> g.id }) { index, genre ->
-                        OsFocusable(
-                            id = genreFocusId(index), memory = memory, variant = FocusVariant.ROW,
-                            modifier = Modifier.fillMaxWidth().onMenuKey { onTogglePinGenre(genre) },
-                            onSelect = { state.select(index) },
-                        ) { _ ->
-                            Text(
-                                genre.title + if (genre.id == pinnedGenreId) "  ✓" else "", style = Tokens.BodyLarge,
-                                color = if (index == state.selected) Tokens.AccentPrimary else Tokens.TextPrimary,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp),
-                            )
+                        itemsIndexed(visibleGenres, key = { _, g -> g.id }) { index, genre ->
+                            val id = genreFocusId(index)
+                            val isSelected = state.selectedCustomGroupId == null && genre.id == selectedGenreId
+                            OsFocusable(
+                                id = id, memory = memory, variant = FocusVariant.ROW,
+                                modifier = Modifier.fillMaxWidth().onMenuKey {
+                                    menuTarget = LiveMenuTarget.Genre(genre, id)
+                                },
+                                onSelect = { state.selectGenre(genre) },
+                            ) { _ ->
+                                Text(
+                                    genre.title + if (genre.id == pinnedGenreId) "  ✓" else "",
+                                    style = Tokens.BodyLarge,
+                                    color = if (isSelected) Tokens.AccentPrimary else Tokens.TextPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp),
+                                )
+                            }
                         }
                     }
+                    is GenresState.Failed -> RetryRow(gs.message, memory) {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { state.loadGenres() }
+                            if (state.genresLoaded) { withFrameNanos { }; memory.tryFocus(genreFocusId(0)) }
+                        }
+                    }
+                    GenresState.Loading -> Message(if (connected) "Loading channel groups…" else "Waiting for the portal connection…")
                 }
-                is GenresState.Failed -> RetryRow(gs.message, memory) {
-                    scope.launch {
-                        withContext(Dispatchers.IO) { state.loadGenres() }
-                        // The retry row is gone once the genres load; without this, focus falls to the top tab.
-                        if (state.genresLoaded) { withFrameNanos { }; memory.tryFocus(genreFocusId(0)) }
+            }
+
+            // ---- channel list ----
+            Column(
+                Modifier.weight(1f).fillMaxHeight().enterAt(memory) {
+                    if (activeCustomGroup == null && state.channels.items.isEmpty()) LIVE_SORT_ID
+                    else channelFocusId(state.channelListState.firstVisibleItemIndex)
+                },
+            ) {
+                if (state.genresLoaded || activeCustomGroup != null) {
+                    if (activeCustomGroup != null) {
+                        val members = remember(customGroupMembers, activeCustomGroup.id) {
+                            customGroupMembers
+                                .filter { it.groupId == activeCustomGroup.id }
+                                .sortedBy { it.position }
+                                .map { m ->
+                                    LiveChannel(
+                                        id = m.channelId,
+                                        number = m.channelNumber,
+                                        name = m.channelName,
+                                        cmd = m.playCmd,
+                                        logo = m.logo,
+                                    )
+                                }
+                        }
+                        val groups = remember(members, healthRegistry) {
+                            ChannelGrouping.group(members, healthRegistry)
+                        }
+                        CustomGroupChannelList(
+                            group = activeCustomGroup,
+                            groups = groups,
+                            listState = state.channelListState,
+                            memory = memory,
+                            portalUrl = portalUrl,
+                            nowSec = nowSec,
+                            isFavorite = isFavorite,
+                            guide = guide,
+                            miniPlayerActive = miniPlayerActive,
+                            onFocusMiniPlayer = onFocusMiniPlayer,
+                            onOpenChannelGroup = { cg, all, idx ->
+                                if (onOpenChannelGroup != null) onOpenChannelGroup(cg, all, idx)
+                                else onOpenChannel(idx, cg.best)
+                            },
+                            onOpenChannelMenu = { cg, focusId -> menuTarget = LiveMenuTarget.Channel(cg, focusId) },
+                            onFocusChange = { ch, focused ->
+                                if (focused) focusedChannel = ch else if (focusedChannel?.id == ch.id) focusedChannel = null
+                            },
+                        )
+                    } else {
+                        ChannelList(
+                            state = state,
+                            memory = memory,
+                            portalUrl = portalUrl,
+                            nowSec = nowSec,
+                            healthRegistry = healthRegistry,
+                            onOpenChannel = onOpenChannel,
+                            onOpenChannelGroup = onOpenChannelGroup,
+                            isFavorite = isFavorite,
+                            onOpenChannelMenu = { cg, focusId -> menuTarget = LiveMenuTarget.Channel(cg, focusId) },
+                            guide = guide,
+                            miniPlayerActive = miniPlayerActive,
+                            onFocusMiniPlayer = onFocusMiniPlayer,
+                            onOpenSort = { picking = true },
+                            onFocusChange = { ch, focused ->
+                                if (focused) focusedChannel = ch else if (focusedChannel?.id == ch.id) focusedChannel = null
+                            },
+                        )
                     }
                 }
-                GenresState.Loading -> Message(if (connected) "Loading channel groups…" else "Waiting for the portal connection…")
             }
+
+            // ---- side panel (never focusable) ----
+            if (playback != null && state.genresLoaded) ChannelPanel(focusedChannel, playback, guide, nowSec, portalUrl, isFavorite)
         }
 
-        // ---- channel list ----
-        // One focus group for the Sort button and the list: Right from the rail lands on the first visible channel (or on Sort
-        // when the group is empty), not on whichever of the two is nearer the row focus came from.
-        Column(
-            Modifier.weight(1f).fillMaxHeight().enterAt(memory) {
-                if (state.channels.items.isEmpty()) LIVE_SORT_ID else channelFocusId(state.channelListState.firstVisibleItemIndex)
-            },
-        ) {
-            if (state.genresLoaded) ChannelList(
-                state, memory, portalUrl, nowSec, onOpenChannel, isFavorite, onToggleFavorite, guide,
-                onOpenSort = { picking = true },
-                onFocusChange = { ch, focused -> if (focused) focusedChannel = ch else if (focusedChannel?.id == ch.id) focusedChannel = null },
+        if (picking) {
+            ChoicePicker(
+                "Sort channels", ChannelSort.entries.map { Choice(it.name, if (it == ChannelSort.NUMBER) "Number (the portal's order)" else "A to Z") },
+                setOf(state.sort.name), multi = false,
+                note = "A to Z loads the whole group first, so it works for groups of up to ${ChannelSorting.CAP} channels; a bigger group stays in the portal's order.",
+                memory = memory, returnFocusId = LIVE_SORT_ID,
+                onToggle = { id -> state.changeSort(ChannelSort.valueOf(id)) }, onClose = { picking = false },
             )
         }
 
-        // ---- side panel (never focusable) ----
-        if (playback != null && state.genresLoaded) ChannelPanel(focusedChannel, playback, guide, nowSec, portalUrl, isFavorite)
+        menuTarget?.let { target ->
+            when (target) {
+                is LiveMenuTarget.Genre -> {
+                    val isPinned = target.genre.id == pinnedGenreId
+                    val options = buildList {
+                        add(Choice("pin", if (isPinned) "Unpin from Home" else "Pin to Home"))
+                        if (target.genre.id != LiveCatalog.ALL_ID) {
+                            add(Choice("hide", "Hide category"))
+                        }
+                    }
+                    ChoicePicker(
+                        title = PortalText.decodeEntities(target.genre.title),
+                        options = options,
+                        selected = emptySet(),
+                        multi = false,
+                        note = "Hidden categories can be restored from Settings.",
+                        memory = memory,
+                        returnFocusId = target.focusId,
+                        onToggle = { id ->
+                            when (id) {
+                                "pin" -> onTogglePinGenre(target.genre)
+                                "hide" -> {
+                                    if (state.genres.getOrNull(state.selected)?.id == target.genre.id) {
+                                        val fallback = visibleGenres.firstOrNull { it.id != target.genre.id }
+                                        if (fallback != null) state.selectGenre(fallback)
+                                    }
+                                    onHideCategory(target.genre)
+                                }
+                            }
+                        },
+                        onClose = { menuTarget = null },
+                    )
+                }
+                is LiveMenuTarget.CustomGroup -> {
+                    val isPinned = target.group.id in pinnedCustomGroupIds
+                    val options = listOf(
+                        Choice("pin", if (isPinned) "Unpin from Home" else "Pin to Home"),
+                        Choice("delete", "Delete group"),
+                    )
+                    ChoicePicker(
+                        title = target.group.name,
+                        options = options,
+                        selected = emptySet(),
+                        multi = false,
+                        note = "Custom channel group",
+                        memory = memory,
+                        returnFocusId = target.focusId,
+                        onToggle = { id ->
+                            when (id) {
+                                "pin" -> onTogglePinCustomGroup(target.group)
+                                "delete" -> {
+                                    if (state.selectedCustomGroupId == target.group.id) {
+                                        state.clearCustomGroupSelection()
+                                    }
+                                    onDeleteCustomGroup(target.group)
+                                }
+                            }
+                        },
+                        onClose = { menuTarget = null },
+                    )
+                }
+                is LiveMenuTarget.Channel -> {
+                    val cg = target.group
+                    val fav = cg.feeds.any(isFavorite)
+                    val options = buildList {
+                        add(Choice("fav", if (fav) "Remove from favorites" else "Add to favorites"))
+                        if (onOpenMultiView != null) {
+                            add(Choice("multiview", "Open in Multi-view"))
+                        }
+                        for (g in customGroups) {
+                            val inGroup = customGroupMembers.any { m ->
+                                m.groupId == g.id && (m.channelId == cg.best.id || cg.feeds.any { it.id == m.channelId })
+                            }
+                            add(Choice("cg:${g.id}", if (inGroup) "Remove from ${g.name}" else "Add to ${g.name}"))
+                        }
+                        add(Choice("new_cg", "New custom group…"))
+                    }
+                    ChoicePicker(
+                        title = ChannelNames.parse(PortalText.decodeEntities(cg.best.name)).display,
+                        options = options,
+                        selected = emptySet(),
+                        multi = false,
+                        note = if (cg.feeds.size > 1) "${cg.feeds.size} feeds grouped" else null,
+                        memory = memory,
+                        returnFocusId = target.focusId,
+                        onToggle = { id ->
+                            when {
+                                id == "fav" -> {
+                                    val favFeeds = cg.feeds.filter(isFavorite)
+                                    if (favFeeds.isNotEmpty()) favFeeds.forEach(onToggleFavorite)
+                                    else onToggleFavorite(cg.best)
+                                }
+                                id == "multiview" -> onOpenMultiView?.invoke(cg.best)
+                                id == "new_cg" -> {
+                                    creatingGroupFor = cg.best
+                                    createGroupDialogOpen = true
+                                }
+                                id.startsWith("cg:") -> {
+                                    val gid = id.removePrefix("cg:").toLongOrNull()
+                                    if (gid != null) {
+                                        val inGroup = customGroupMembers.any { m ->
+                                            m.groupId == gid && (m.channelId == cg.best.id || cg.feeds.any { it.id == m.channelId })
+                                        }
+                                        onToggleChannelInCustomGroup(gid, cg.best, !inGroup)
+                                    }
+                                }
+                            }
+                        },
+                        onClose = { menuTarget = null },
+                    )
+                }
+            }
+        }
+
+        if (createGroupDialogOpen) {
+            TextEntryDialog(
+                title = "New custom group",
+                note = "Enter a name for this channel group (e.g., Kids, News, Sunday Football).",
+                label = "Group name",
+                memory = memory,
+                onSave = { name ->
+                    createGroupDialogOpen = false
+                    onCreateCustomGroup(name, creatingGroupFor)
+                    creatingGroupFor = null
+                },
+                onCancel = {
+                    createGroupDialogOpen = false
+                    creatingGroupFor = null
+                },
+            )
+        }
     }
-    if (picking) {
-        ChoicePicker(
-            "Sort channels", ChannelSort.entries.map { Choice(it.name, if (it == ChannelSort.NUMBER) "Number (the portal's order)" else "A to Z") },
-            setOf(state.sort.name), multi = false,
-            note = "A to Z loads the whole group first, so it works for groups of up to ${ChannelSorting.CAP} channels; a bigger group stays in the portal's order.",
-            memory = memory, returnFocusId = LIVE_SORT_ID,
-            onToggle = { id -> state.changeSort(ChannelSort.valueOf(id)) }, onClose = { picking = false },
-        )
+}
+
+@Composable
+private fun CustomGroupChannelList(
+    group: CustomChannelGroupEntity,
+    groups: List<ChannelGroup>,
+    listState: LazyListState,
+    memory: FocusMemory,
+    portalUrl: String,
+    nowSec: Long,
+    isFavorite: (LiveChannel) -> Boolean,
+    guide: GuideLoader?,
+    miniPlayerActive: Boolean,
+    onFocusMiniPlayer: (() -> Unit)?,
+    onOpenChannelGroup: (ChannelGroup, List<ChannelGroup>, Int) -> Unit,
+    onOpenChannelMenu: (ChannelGroup, String) -> Unit,
+    onFocusChange: (LiveChannel, Boolean) -> Unit,
+) {
+    Row(Modifier.padding(bottom = Spacing.S1), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S2)) {
+        Text("${group.name} · ${groups.size} channels", style = Tokens.Body, color = Tokens.TextSecondary)
+        if (miniPlayerActive && onFocusMiniPlayer != null) {
+            OsFocusable(id = LIVE_MINI_PLAYER_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onFocusMiniPlayer) { _ ->
+                Text(
+                    "Mini-player",
+                    style = Tokens.Body,
+                    color = Tokens.AccentPrimary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                )
+            }
+        }
     }
+    Box(Modifier.fillMaxSize()) {
+        if (groups.isEmpty()) {
+            Message("No channels in ${group.name}. Press Menu on any channel to add it here.")
+        } else {
+            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(Spacing.S1)) {
+                itemsIndexed(groups, key = { _, g -> g.key }) { index, cg ->
+                    ChannelRow(
+                        index = index,
+                        group = cg,
+                        portalUrl = portalUrl,
+                        nowSec = nowSec,
+                        memory = memory,
+                        onOpen = { onOpenChannelGroup(cg, groups, index) },
+                        favorite = cg.feeds.any(isFavorite),
+                        onMenu = { onOpenChannelMenu(cg, channelFocusId(index)) },
+                        guide = guide,
+                        onFocusChange = onFocusChange,
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun ChannelList(
-    state: LiveBrowseState, memory: FocusMemory, portalUrl: String, nowSec: Long, onOpenChannel: (Int, LiveChannel) -> Unit,
-    isFavorite: (LiveChannel) -> Boolean, onToggleFavorite: (LiveChannel) -> Unit, guide: GuideLoader?,
-    onOpenSort: () -> Unit, onFocusChange: (LiveChannel, Boolean) -> Unit,
+    state: LiveBrowseState,
+    memory: FocusMemory,
+    portalUrl: String,
+    nowSec: Long,
+    healthRegistry: StreamHealthRegistry?,
+    onOpenChannel: (Int, LiveChannel) -> Unit,
+    onOpenChannelGroup: ((ChannelGroup, List<ChannelGroup>, Int) -> Unit)?,
+    isFavorite: (LiveChannel) -> Boolean,
+    onOpenChannelMenu: (ChannelGroup, String) -> Unit,
+    guide: GuideLoader?,
+    miniPlayerActive: Boolean,
+    onFocusMiniPlayer: (() -> Unit)?,
+    onOpenSort: () -> Unit,
+    onFocusChange: (LiveChannel, Boolean) -> Unit,
 ) {
     val paged = state.channels
     val listState = state.channelListState
     val scope = rememberCoroutineScope()
 
-    // First page, then more as the user nears the end of what is loaded. Keyed on the paged list, so
-    // choosing another genre starts a fresh load. The flow also re-evaluates when the list grows.
-    LaunchedEffect(paged) {
+    // Incremental collapsing preserves first-seen group order so rows above focus never shift during paging.
+    var groups by remember(paged) {
+        mutableStateOf(
+            if (paged.items.isEmpty()) emptyList()
+            else ChannelGrouping.group(paged.items, healthRegistry),
+        )
+    }
+    LaunchedEffect(paged, paged.items.size, paged.exhausted, healthRegistry) {
+        if (paged.items.isEmpty()) {
+            groups = emptyList()
+        } else if (paged.exhausted && paged.items.size <= ChannelSorting.CAP) {
+            groups = ChannelGrouping.group(paged.items, healthRegistry)
+        } else {
+            groups = ChannelGrouping.collapseIncremental(groups, paged.items, healthRegistry)
+        }
+    }
+
+    LaunchedEffect(paged, groups.size, paged.items.size, paged.pageState) {
         if (paged.items.isEmpty() && !paged.exhausted) withContext(Dispatchers.IO) { paged.loadNext() }
-        snapshotFlow { (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to paged.items.size }
-            .collect { (lastVisible, loaded) ->
-                if (loaded > 0 && lastVisible >= loaded - PREFETCH_ROWS && !paged.exhausted && paged.error == null) {
-                    withContext(Dispatchers.IO) { paged.loadNext() }
-                }
+        snapshotFlow {
+            Triple(
+                listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
+                groups.size,
+                paged.items.size,
+            )
+        }.collect { (lastVisible, groupCount, _) ->
+            if (groupCount > 0 && lastVisible >= groupCount - PREFETCH_ROWS && !paged.exhausted && paged.error == null) {
+                withContext(Dispatchers.IO) { paged.loadNext() }
             }
+        }
     }
 
     Row(Modifier.padding(bottom = Spacing.S1), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S2)) {
-        Text(paged.total?.let { "%,d channels".format(it) } ?: " ", style = Tokens.Body, color = Tokens.TextSecondary)
+        Text(
+            paged.total?.let {
+                if (groups.isNotEmpty() && groups.size < paged.items.size) "%,d channels (${groups.size} grouped)".format(it)
+                else "%,d channels".format(it)
+            } ?: " ",
+            style = Tokens.Body,
+            color = Tokens.TextSecondary,
+        )
         OsFocusable(id = LIVE_SORT_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onOpenSort) { _ ->
             Text(
                 "Sort: ${state.sort.label}", style = Tokens.Body, maxLines = 1,
                 color = if (state.sort != ChannelSort.NUMBER) Tokens.AccentPrimary else Tokens.TextPrimary,
                 modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
             )
+        }
+        if (miniPlayerActive && onFocusMiniPlayer != null) {
+            OsFocusable(id = LIVE_MINI_PLAYER_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onFocusMiniPlayer) { _ ->
+                Text(
+                    "Mini-player",
+                    style = Tokens.Body,
+                    color = Tokens.AccentPrimary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                )
+            }
         }
     }
     val status = ChannelSorting.statusText(state.sort, state.sortStatus)
@@ -372,24 +748,40 @@ private fun ChannelList(
         if (paged.items.isEmpty() && paged.error == null && !paged.exhausted) {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.S1)) {
                 repeat(8) {
-                    Box(Modifier.fillMaxWidth().height(72.dp).background(Tokens.Surface1, androidx.compose.foundation.shape.RoundedCornerShape(io.github.ravindren_sm.openstream.ui.theme.Radii.Md)))
+                    Box(Modifier.fillMaxWidth().height(72.dp).background(Tokens.Surface1, RoundedCornerShape(Radii.Md)))
                 }
             }
         } else if (paged.items.isEmpty() && paged.error == null) {
             Message("No channels in this group.")
         } else {
             LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(Spacing.S1)) {
-                itemsIndexed(paged.items, key = { _, c -> c.id }) { index, channel ->
-                    ChannelRow(index, channel, portalUrl, nowSec, memory, onOpenChannel, isFavorite(channel), onToggleFavorite, guide, onFocusChange)
+                itemsIndexed(groups, key = { _, g -> g.key }) { index, group ->
+                    ChannelRow(
+                        index = index,
+                        group = group,
+                        portalUrl = portalUrl,
+                        nowSec = nowSec,
+                        memory = memory,
+                        onOpen = {
+                            if (onOpenChannelGroup != null) {
+                                onOpenChannelGroup(group, groups, index)
+                            } else {
+                                val rawIdx = paged.items.indexOfFirst { it.id == group.best.id }.coerceAtLeast(0)
+                                onOpenChannel(rawIdx, group.best)
+                            }
+                        },
+                        favorite = group.feeds.any(isFavorite),
+                        onMenu = { onOpenChannelMenu(group, channelFocusId(index)) },
+                        guide = guide,
+                        onFocusChange = onFocusChange,
+                    )
                 }
                 if (paged.error != null) {
                     item(key = "retry") {
                         RetryRow(paged.error!!, memory) {
                             scope.launch {
-                                val before = paged.items.size
+                                val before = groups.size
                                 withContext(Dispatchers.IO) { paged.loadNext() }
-                                // The retry row is removed on success. Put focus on the first new row (keeping a
-                                // few rows of context above it) instead of letting it fall to the top tab.
                                 if (paged.items.size > before) {
                                     listState.scrollToItem(maxOf(before - 3, 0))
                                     withFrameNanos { }
@@ -404,18 +796,27 @@ private fun ChannelList(
     }
 }
 
-/** One channel row: number, logo (a neutral box until it loads or when there is none), name without its quality tag, the badge, a heart, now and next. */
+/** One collapsed channel row: number, logo, cleaned name, quality badge, optional feed-count badge, heart, and now/next. */
 @Composable
 private fun ChannelRow(
-    index: Int, channel: LiveChannel, portalUrl: String, nowSec: Long, memory: FocusMemory, onOpenChannel: (Int, LiveChannel) -> Unit,
-    favorite: Boolean, onToggleFavorite: (LiveChannel) -> Unit, guide: GuideLoader?, onFocusChange: (LiveChannel, Boolean) -> Unit,
+    index: Int,
+    group: ChannelGroup,
+    portalUrl: String,
+    nowSec: Long,
+    memory: FocusMemory,
+    onOpen: () -> Unit,
+    favorite: Boolean,
+    onMenu: () -> Unit,
+    guide: GuideLoader?,
+    onFocusChange: (LiveChannel, Boolean) -> Unit,
 ) {
+    val channel = group.best
     val parsed = remember(channel.id, channel.name) { ChannelNames.parse(PortalText.decodeEntities(channel.name)) }
     val logoUrl = remember(channel.id, portalUrl) { ChannelLogoUrl.resolve(channel.logo, portalUrl) }
     OsFocusable(
         id = channelFocusId(index), memory = memory, variant = FocusVariant.ROW,
-        modifier = Modifier.fillMaxWidth().onMenuKey { onToggleFavorite(channel) },
-        onSelect = { onOpenChannel(index, channel) },
+        modifier = Modifier.fillMaxWidth().onMenuKey(onMenu),
+        onSelect = onOpen,
         onFocusChange = { f -> onFocusChange(channel, f) },
     ) { _ ->
         Row(Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -425,13 +826,28 @@ private fun ChannelRow(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S1)) {
                     Text(parsed.display, style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                     parsed.quality?.let { QualityBadge(it) }
+                    if (group.feeds.size > 1) {
+                        Text(
+                            "${group.feeds.size} feeds",
+                            style = Tokens.Body,
+                            color = Tokens.TextSecondary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .border(1.dp, Tokens.Surface3, RoundedCornerShape(Radii.Sm))
+                                .padding(horizontal = 8.dp),
+                        )
+                    }
                     if (favorite) Text(HEART, style = Tokens.BodyLarge, color = Tokens.StatusError)
                 }
-                // What the channel is showing, so it does not have to be opened to find out.
-                if (guide != null) NowNextLine(channel, guide, nowSec)
+                if (guide != null) NowNextBlockOrLine(channel, guide, nowSec)
             }
         }
     }
+}
+
+@Composable
+private fun NowNextBlockOrLine(channel: LiveChannel, guide: GuideLoader, nowSec: Long) {
+    NowNextLine(channel, guide, nowSec)
 }
 
 /**
@@ -442,8 +858,6 @@ private fun ChannelRow(
 private fun ChannelPanel(
     channel: LiveChannel?, playback: LivePlayback, guide: GuideLoader?, nowSec: Long, portalUrl: String, isFavorite: (LiveChannel) -> Boolean,
 ) {
-    // The guide of the focused channel, read after a short pause so moving through the list asks for nothing; the row's own
-    // line has usually loaded it already (the loader keeps it ten minutes).
     var programmes: List<EpgProgramme>? by remember(channel?.id) { mutableStateOf(null) }
     LaunchedEffect(channel?.id) {
         if (channel != null && guide != null) { delay(300); programmes = withContext(Dispatchers.IO) { guide.load(channel) } }
@@ -467,7 +881,7 @@ private fun ChannelPanel(
                 }
             }
             NowNextBlock(channel, programmes, nowSec)
-            Text("Live picture, no sound. Select opens the channel; Menu adds it to favorites.", style = Tokens.Body, color = Tokens.TextSecondary)
+            Text("Live picture, no sound. Select opens the channel; Menu opens options.", style = Tokens.Body, color = Tokens.TextSecondary)
         }
     }
 }

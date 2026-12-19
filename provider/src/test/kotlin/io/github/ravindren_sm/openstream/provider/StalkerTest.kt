@@ -324,4 +324,39 @@ class StalkerTest {
         }
         assertTrue(text.contains("Cookie: <REDACTED>") && text.contains("Authorization: <REDACTED>"), text)
     }
+
+    @Test fun `tv_archive create_link and epgDataTable send expected parameters and redact sensitive output`() {
+        server.enqueue(json("""{"js":{"token":"t0k3n"}}"""))
+        server.enqueue(json("""{"js":{"total_items":"1","data":[{"id":"501","name":"Secret Match","start_timestamp":"1700000000","stop_timestamp":"1700003600","mark_archive":1,"cmd":"ffmpeg http://localhost/archive/501"}]}}"""))
+        server.enqueue(json("""{"js":{"cmd":"ffmpeg http://archive.example.test/timeshift/501.m3u8?token=ARCSECRET","error":""}}"""))
+        val c = client(); c.handshake()
+
+        val (epgRes, progs) = c.epgDataTable(channelId = "42", date = "2026-12-18", page = 2)
+        assertTrue(epgRes.ok)
+        assertEquals(1, progs?.size)
+        assertEquals("501", progs!![0].id)
+        assertTrue(progs[0].markArchive)
+        assertFalse(epgRes.summary.joinToString().contains("Secret Match"), epgRes.summary.toString())
+
+        val (linkRes, streamUrl) = c.tvArchiveCreateLink(progs[0].archiveCmd!!, forcedStorage = "0", series = "")
+        assertTrue(linkRes.ok)
+        assertEquals("http://archive.example.test/timeshift/501.m3u8?token=ARCSECRET", streamUrl)
+        assertFalse(linkRes.summary.joinToString().contains("ARCSECRET"))
+        assertFalse(linkRes.summary.joinToString().contains("archive.example.test"))
+
+        server.takeRequest() // handshake
+        val epgReq = server.takeRequest().requestUrl!!
+        assertEquals("epg", epgReq.queryParameter("type"))
+        assertEquals("get_simple_data_table", epgReq.queryParameter("action"))
+        assertEquals("42", epgReq.queryParameter("ch_id"))
+        assertEquals("2026-12-18", epgReq.queryParameter("date"))
+        assertEquals("2", epgReq.queryParameter("p"))
+
+        val arcReq = server.takeRequest().requestUrl!!
+        assertEquals("tv_archive", arcReq.queryParameter("type"))
+        assertEquals("create_link", arcReq.queryParameter("action"))
+        assertEquals("ffmpeg http://localhost/archive/501", arcReq.queryParameter("cmd"))
+        assertEquals("0", arcReq.queryParameter("forced_storage"))
+        assertEquals("", arcReq.queryParameter("series"))
+    }
 }

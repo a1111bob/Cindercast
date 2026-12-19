@@ -48,6 +48,7 @@ import io.github.ravindren_sm.openstream.ui.components.FocusVariant
 import io.github.ravindren_sm.openstream.ui.components.HEART
 import io.github.ravindren_sm.openstream.ui.components.OsFocusable
 import io.github.ravindren_sm.openstream.ui.components.Poster
+import io.github.ravindren_sm.openstream.ui.components.onMenuKey
 import io.github.ravindren_sm.openstream.ui.focus.FocusMemory
 import io.github.ravindren_sm.openstream.ui.theme.Radii
 import io.github.ravindren_sm.openstream.ui.theme.Spacing
@@ -131,6 +132,8 @@ class ShowDetailState(val show: VodItem, private val catalog: VodCatalog) {
 }
 
 const val SHOW_PLAY_ID = "show-play"
+const val SHOW_RESUME_ID = "show-resume"
+const val SHOW_SEASON_WATCHED_ID = "show-season-watched"
 const val SHOW_FAVORITE_ID = "show-fav"
 const val SHOW_VERSIONS_ID = "show-versions"
 fun seasonFocusId(index: Int) = "season-$index"
@@ -143,13 +146,19 @@ private sealed interface EpisodeActionState {
     data object Idle : EpisodeActionState
     data object LoadingFiles : EpisodeActionState
     data class Notice(val message: String) : EpisodeActionState
-    data class ChooseFile(val index: Int, val episode: VodItem, val files: List<VodItem>) : EpisodeActionState
+    data class ChooseFile(
+        val index: Int,
+        val episode: VodItem,
+        val files: List<VodItem>,
+        val returnFocusId: String,
+        val handler: (PlayTarget, String) -> Unit,
+    ) : EpisodeActionState
 }
 
 /**
- * A show's page: poster and metadata, Play (the first episode of the selected season), season chips and the
- * episode list. Selecting an episode opens its file; when an episode has several (language and quality) a short
- * chooser appears first. An episode with a saved position shows "Resume m:ss".
+ * A show's page: poster and metadata, Play / Resume / Up next, season watched toggle, season chips and the
+ * episode list. Selecting an episode opens its file; Menu on an episode toggles watched/unwatched; Menu on a
+ * season chip (or the season button) toggles the entire season watched/unwatched.
  */
 @Composable
 fun ShowDetailScreen(
@@ -163,6 +172,10 @@ fun ShowDetailScreen(
     onToggleFavorite: () -> Unit = {},
     onShowVersions: (() -> Unit)? = null,
     versionCount: Int = 0,
+    completedKeys: Set<String> = emptySet(),
+    onToggleEpisodeWatched: (VodItem, Boolean) -> Unit = { _, _ -> },
+    onToggleSeasonWatched: (VodItem, List<VodItem>, Boolean) -> Unit = { _, _, _ -> },
+    onResumeNext: ((PlayTarget, String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -172,7 +185,12 @@ fun ShowDetailScreen(
         if (connected && !state.seasonsLoaded) withContext(Dispatchers.IO) { state.loadSeasons() }
     }
 
-    fun playEpisode(index: Int, episode: VodItem) {
+    fun playEpisode(
+        index: Int,
+        episode: VodItem,
+        returnFocusId: String = episodeFocusId(index),
+        handler: (PlayTarget, String) -> Unit = onPlay,
+    ) {
         if (actionState is EpisodeActionState.LoadingFiles) return
         actionState = EpisodeActionState.LoadingFiles
         scope.launch {
@@ -182,10 +200,10 @@ fun ShowDetailScreen(
                 is CatalogResult.Ok -> when {
                     r.value.isEmpty() -> EpisodeActionState.Notice(VodCatalog.NO_FILES)
                     r.value.size == 1 -> {
-                        onPlay(state.targetFor(r.value[0], episode), episodeFocusId(index))
+                        handler(state.targetFor(r.value[0], episode), returnFocusId)
                         EpisodeActionState.Idle
                     }
-                    else -> EpisodeActionState.ChooseFile(index, episode, r.value)
+                    else -> EpisodeActionState.ChooseFile(index, episode, r.value, returnFocusId, handler)
                 }
             }
         }
@@ -194,11 +212,29 @@ fun ShowDetailScreen(
     val chooseFile = actionState as? EpisodeActionState.ChooseFile
     // Back closes the chooser before it leaves the page, and puts focus back on the episode.
     BackHandler(enabled = chooseFile != null) {
-        val index = chooseFile?.index
+        val returnId = chooseFile?.returnFocusId
         actionState = EpisodeActionState.Idle
-        if (index != null) scope.launch { withFrameNanos { }; memory.tryFocus(episodeFocusId(index)) }
+        if (returnId != null) scope.launch { withFrameNanos { }; memory.tryFocus(returnId) }
     }
     LaunchedEffect(chooseFile != null) { if (chooseFile != null) { withFrameNanos { }; memory.tryFocus(fileFocusId(0)) } }
+
+    val loadedEpisodes = state.episodes.items
+    val currentSeason = state.seasons.getOrNull(state.selectedSeason)
+    val allSeasonWatched = loadedEpisodes.isNotEmpty() && loadedEpisodes.all { ep ->
+        val key = state.resumeKeyFor(ep)
+        key != null && key in completedKeys
+    }
+    val resumableIdx = loadedEpisodes.indexOfFirst { ep -> state.resumeKeyFor(ep)?.let(resume::get) != null }
+    val nextUnwatchedIdx = if (completedKeys.isNotEmpty()) {
+        loadedEpisodes.indexOfFirst { ep -> state.resumeKeyFor(ep) !in completedKeys }
+    } else -1
+    val resumeOrNextIdx = when {
+        resumableIdx >= 0 -> resumableIdx
+        nextUnwatchedIdx >= 0 -> nextUnwatchedIdx
+        else -> 0
+    }
+    val resumeOrNextLabel = if (resumableIdx >= 0) "Resume" else "Up next"
+    val showResumeOrNext = loadedEpisodes.isNotEmpty() && (resumableIdx >= 0 || nextUnwatchedIdx >= 0)
 
     Box(modifier.fillMaxSize()) {
         Row(
@@ -217,20 +253,47 @@ fun ShowDetailScreen(
                 }
                 show.description?.let { Text(PortalText.decodeEntities(it), style = Tokens.Body, color = Tokens.TextPrimary, maxLines = 3) }
                 // Up from the seasons comes back to Play, not to the button nearest the middle of the (wide) season tab.
-                Row(Modifier.keepHorizontalFocus(memory, SHOW_PLAY_ID), horizontalArrangement = Arrangement.spacedBy(Spacing.S3), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.keepHorizontalFocus(memory, SHOW_PLAY_ID), horizontalArrangement = Arrangement.spacedBy(Spacing.S2), verticalAlignment = Alignment.CenterVertically) {
                     OsFocusable(id = SHOW_PLAY_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = {
                         state.episodes.items.firstOrNull()?.let { playEpisode(0, it) } ?: run { actionState = EpisodeActionState.Notice("Episodes are still loading.") }
                     }) { _ ->
                         Text("Play", style = Tokens.TitleMedium, color = Tokens.TextPrimary,
-                            modifier = Modifier.padding(horizontal = Spacing.S4, vertical = Spacing.S1))
+                            modifier = Modifier.padding(horizontal = Spacing.S3, vertical = Spacing.S1))
+                    }
+                    if (showResumeOrNext) {
+                        OsFocusable(id = SHOW_RESUME_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = {
+                            val ep = loadedEpisodes.getOrNull(resumeOrNextIdx)
+                            if (ep != null) {
+                                playEpisode(resumeOrNextIdx, ep, SHOW_RESUME_ID, onResumeNext ?: onPlay)
+                            }
+                        }) { _ ->
+                            Text(
+                                resumeOrNextLabel,
+                                style = Tokens.TitleMedium,
+                                color = Tokens.AccentPrimary,
+                                modifier = Modifier.padding(horizontal = Spacing.S3, vertical = Spacing.S1),
+                            )
+                        }
+                    }
+                    if (currentSeason != null && loadedEpisodes.isNotEmpty()) {
+                        OsFocusable(id = SHOW_SEASON_WATCHED_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = {
+                            onToggleSeasonWatched(currentSeason, loadedEpisodes, !allSeasonWatched)
+                        }) { _ ->
+                            Text(
+                                if (allSeasonWatched) "Season watched" else "Mark season watched",
+                                style = Tokens.BodyLarge,
+                                color = if (allSeasonWatched) Tokens.StatusSuccess else Tokens.TextPrimary,
+                                modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                            )
+                        }
                     }
                     if (onShowVersions != null) OsFocusable(id = SHOW_VERSIONS_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onShowVersions) { _ ->
                         Text("Versions ($versionCount)", style = Tokens.TitleMedium, color = Tokens.TextPrimary,
-                            modifier = Modifier.padding(horizontal = Spacing.S4, vertical = Spacing.S1))
+                            modifier = Modifier.padding(horizontal = Spacing.S3, vertical = Spacing.S1))
                     }
                     OsFocusable(id = SHOW_FAVORITE_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onToggleFavorite) { _ ->
                         Text(if (favorite) "$HEART  In favorites" else "Add to favorites", style = Tokens.TitleMedium, color = if (favorite) Tokens.StatusError else Tokens.TextPrimary,
-                            modifier = Modifier.padding(horizontal = Spacing.S4, vertical = Spacing.S1))
+                            modifier = Modifier.padding(horizontal = Spacing.S3, vertical = Spacing.S1))
                     }
                     when (val a = actionState) {
                         EpisodeActionState.LoadingFiles -> Text("Loading…", style = Tokens.Body, color = Tokens.TextSecondary)
@@ -250,7 +313,17 @@ fun ShowDetailScreen(
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.S1),
                             modifier = Modifier.padding(top = Spacing.S1).keepHorizontalFocus(memory, seasonFocusId(state.selectedSeason))) {
                             itemsIndexed(ss.seasons, key = { _, s -> s.id }) { index, season ->
-                                OsFocusable(id = seasonFocusId(index), memory = memory, variant = FocusVariant.TAB, onSelect = { state.selectSeason(index) }) { _ ->
+                                OsFocusable(
+                                    id = seasonFocusId(index), memory = memory, variant = FocusVariant.TAB,
+                                    modifier = Modifier.onMenuKey {
+                                        if (index == state.selectedSeason && loadedEpisodes.isNotEmpty()) {
+                                            onToggleSeasonWatched(season, loadedEpisodes, !allSeasonWatched)
+                                        } else {
+                                            state.selectSeason(index)
+                                        }
+                                    },
+                                    onSelect = { state.selectSeason(index) },
+                                ) { _ ->
                                     Text(
                                         PortalText.decodeEntities(season.name), style = Tokens.BodyLarge, maxLines = 1,
                                         color = if (index == state.selectedSeason) Tokens.AccentPrimary else Tokens.TextPrimary,
@@ -259,7 +332,14 @@ fun ShowDetailScreen(
                                 }
                             }
                         }
-                        EpisodeList(state, resume, memory, onSelect = { index, episode -> playEpisode(index, episode) })
+                        EpisodeList(
+                            state = state,
+                            resume = resume,
+                            memory = memory,
+                            completedKeys = completedKeys,
+                            onToggleEpisodeWatched = onToggleEpisodeWatched,
+                            onSelect = { index, episode -> playEpisode(index, episode) },
+                        )
                     }
                 }
             }
@@ -276,7 +356,7 @@ fun ShowDetailScreen(
                     c.files.forEachIndexed { i, file ->
                         OsFocusable(
                             id = fileFocusId(i), memory = memory, variant = FocusVariant.ROW, modifier = Modifier.fillMaxWidth(),
-                            onSelect = { onPlay(state.targetFor(file, c.episode), episodeFocusId(c.index)) },
+                            onSelect = { c.handler(state.targetFor(file, c.episode), c.returnFocusId) },
                         ) { _ ->
                             Text(PortalText.decodeEntities(file.name), style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1,
                                 modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp))
@@ -289,7 +369,14 @@ fun ShowDetailScreen(
 }
 
 @Composable
-private fun EpisodeList(state: ShowDetailState, resume: ResumeStore, memory: FocusMemory, onSelect: (Int, VodItem) -> Unit) {
+private fun EpisodeList(
+    state: ShowDetailState,
+    resume: ResumeStore,
+    memory: FocusMemory,
+    completedKeys: Set<String>,
+    onToggleEpisodeWatched: (VodItem, Boolean) -> Unit,
+    onSelect: (Int, VodItem) -> Unit,
+) {
     val paged = state.episodes
     val listState = state.episodeListState
     val scope = rememberCoroutineScope()
@@ -310,19 +397,32 @@ private fun EpisodeList(state: ShowDetailState, resume: ResumeStore, memory: Foc
         paged.items.isEmpty() -> Retry(paged.error!!, memory) { scope.launch { withContext(Dispatchers.IO) { paged.loadNext() } } }
         else -> LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(Spacing.S1), modifier = Modifier.fillMaxWidth()) {
             itemsIndexed(paged.items, key = { _, e -> e.id }) { index, episode ->
+                val resumeKey = state.resumeKeyFor(episode)
+                val isWatched = resumeKey != null && resumeKey in completedKeys
+                val saved = resumeKey?.let(resume::get)
                 OsFocusable(
                     id = episodeFocusId(index), memory = memory, variant = FocusVariant.ROW,
                     // Up from the first episode goes to the season being shown, not to whichever chip is nearest
                     // the middle of this wide row.
-                    modifier = Modifier.fillMaxWidth().then(
-                        if (index == 0) Modifier.focusProperties { up = memory.requesterFor(seasonFocusId(state.selectedSeason)) } else Modifier,
-                    ),
+                    modifier = Modifier.fillMaxWidth()
+                        .onMenuKey { onToggleEpisodeWatched(episode, !isWatched) }
+                        .then(
+                            if (index == 0) Modifier.focusProperties { up = memory.requesterFor(seasonFocusId(state.selectedSeason)) } else Modifier,
+                        ),
                     onSelect = { onSelect(index, episode) },
                 ) { _ ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(PortalText.decodeEntities(episode.name), style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1, modifier = Modifier.weight(1f))
-                        state.resumeKeyFor(episode)?.let(resume::get)?.let { saved ->
-                            Text("Resume ${TimeText.format(saved)}", style = Tokens.Mono, color = Tokens.AccentPrimary, maxLines = 1)
+                        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.S2), verticalAlignment = Alignment.CenterVertically) {
+                            if (isWatched) {
+                                Text("Watched", style = Tokens.Mono, color = Tokens.StatusSuccess, maxLines = 1)
+                            } else if (saved != null) {
+                                Text("Resume ${TimeText.format(saved)}", style = Tokens.Mono, color = Tokens.AccentPrimary, maxLines = 1)
+                            }
                         }
                     }
                 }

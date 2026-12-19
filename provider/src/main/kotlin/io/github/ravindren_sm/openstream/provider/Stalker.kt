@@ -137,6 +137,22 @@ object StalkerRequests {
         "type" to "itv", "action" to "create_link", "cmd" to cmd, "series" to "", "forced_storage" to "0",
         "disable_ad" to "0", "download" to "0")
 
+    /** Catch-up / timeshift create_link for a past programme whose channel supports tv_archive. */
+    fun tvArchiveCreateLink(ctx: Context, cmd: String, forcedStorage: String = "0", series: String = "") = build(
+        ctx,
+        "Catch-up: tv_archive create_link (turns an archived programme cmd into a stream URL)",
+        "type" to "tv_archive", "action" to "create_link", "cmd" to cmd, "series" to series,
+        "forced_storage" to forcedStorage, "disable_ad" to "0", "download" to "0",
+    )
+
+    /** Past-day EPG table for one channel on [date] (`YYYY-MM-DD`), 1-based [page]. */
+    fun epgSimpleDataTable(ctx: Context, channelId: String, date: String, page: Int = 1) = build(
+        ctx,
+        "Catch-up guide: simple data table for channel $channelId, page $page",
+        "type" to "epg", "action" to "get_simple_data_table", "ch_id" to channelId,
+        "date" to date, "p" to page.toString(),
+    )
+
     data class Context(
         val portalUrl: String,
         val mac: String,
@@ -463,6 +479,16 @@ class StalkerClient(
         return r to parsed
     }
 
+    /** One page (1-based) of a channel's EPG for [date] (`YYYY-MM-DD`) via get_simple_data_table (used for past-day catch-up). */
+    fun epgDataTable(channelId: String, date: String, page: Int = 1): Pair<StalkerResult, List<EpgProgramme>?> {
+        var parsed: List<EpgProgramme>? = null
+        val r = call(StalkerRequests.epgSimpleDataTable(ctx(), channelId, date, page)) { js ->
+            parsed = EpgParser.programmes(js)
+            listOf("guide table page $page: ${parsed?.size ?: 0} programmes")
+        }
+        return r to parsed
+    }
+
     /** Guide probe: the shape (key names, counts, time spread) of one channel's short guide. Never programme text. */
     fun epgShort(channelId: String, size: Int = 10): StalkerResult =
         call(StalkerRequests.epgShort(ctx(), channelId, size)) { js -> EpgShape.describe(js, System.currentTimeMillis() / 1000) }
@@ -602,6 +628,21 @@ class StalkerClient(
             val error = (js as? JsonObject)?.str("error")
             listOfNotNull(
                 "link returned: ${if (url != null) "yes, shape ${cmdShape(linkCmd!!)}" else "no"}",
+                error?.let { "error: '${it.take(60)}'" },
+            ) + keysLine(js)
+        }
+        return r to url
+    }
+
+    /** Resolves a catch-up (tv_archive) stream URL. Never prints [cmd] or the returned URL. */
+    fun tvArchiveCreateLink(cmd: String, forcedStorage: String = "0", series: String = ""): Pair<StalkerResult, String?> {
+        var url: String? = null
+        val r = call(StalkerRequests.tvArchiveCreateLink(ctx(), cmd, forcedStorage, series)) { js ->
+            val linkCmd = (js as? JsonObject)?.str("cmd")
+            url = linkCmd?.let(::streamUrlFromCmd)
+            val error = (js as? JsonObject)?.str("error")
+            listOfNotNull(
+                "archive link returned: ${if (url != null) "yes, shape ${cmdShape(linkCmd!!)}" else "no"}",
                 error?.let { "error: '${it.take(60)}'" },
             ) + keysLine(js)
         }

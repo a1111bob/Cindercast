@@ -6,19 +6,34 @@ import io.github.ravindren_sm.openstream.provider.VodItem
 /**
  * What a profile never wants to see: titles rated below [minRating] (the portal's IMDb value, else its Kinopoisk value).
  * Titles with no rating are shown unless [hideUnrated] is set. Applies to movies and shows in lists, search and Home rows.
+ *
+ * [allowedCategoryIds] (when non-null) strictly restricts visible/searchable categories (empty = 0 results).
+ * [hiddenCategoryIds] excludes any category hidden by the profile across browse and search.
  */
-data class ContentPolicy(val minRating: Double? = null, val hideUnrated: Boolean = false, val kids: KidsRules? = null) {
+data class ContentPolicy(
+    val minRating: Double? = null,
+    val hideUnrated: Boolean = false,
+    val kids: KidsRules? = null,
+    val allowedCategoryIds: Set<String>? = null,
+    val hiddenCategoryIds: Set<String> = emptySet(),
+) {
     val active get() = minRating != null
     /** A Kids profile's own rules (age label and word list), applied on top of the rating floor everywhere titles are listed. */
     val isKids get() = kids != null
     fun passesAudience(item: VodItem): Boolean = kids?.allows(item) ?: true
+
+    fun passesCategory(categoryId: String?): Boolean {
+        if (categoryId != null && categoryId in hiddenCategoryIds) return false
+        val allowed = allowedCategoryIds ?: return true
+        return allowed.isNotEmpty() && categoryId != null && categoryId in allowed
+    }
 
     fun passes(rating: Double?): Boolean {
         val min = minRating ?: return true
         return if (rating == null) !hideUnrated else rating >= min
     }
 
-    fun passes(item: VodItem): Boolean = passesAudience(item) && passes(item.shownRating?.value)
+    fun passes(item: VodItem): Boolean = passesAudience(item) && passesCategory(item.categoryId) && passes(item.shownRating?.value)
 
     fun summary(): String = if (minRating == null) "Show everything"
     else "Hide below ${"%.0f".format(minRating)}" + if (hideUnrated) " and unrated" else ""

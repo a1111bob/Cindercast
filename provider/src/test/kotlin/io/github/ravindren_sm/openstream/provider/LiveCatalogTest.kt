@@ -66,4 +66,16 @@ class LiveCatalogTest {
         assertEquals("http://img.example/a.png", all?.single()?.logo)
         assertFalse(page.items[0].toString().contains("1.png"))
     }
+
+    @Test fun `tv_archive and tv_archive_duration parse across string and numeric forms`() {
+        val page = LiveCatalogParser.channelPage(js("""{"total_items":4,"data":[
+            {"id":"1","name":"CatchOne","cmd":"ffmpeg http://localhost/ch/1_","tv_archive":"1","tv_archive_duration":"48"},
+            {"id":"2","name":"CatchTwo","cmd":"ffmpeg http://localhost/ch/2_","tv_archive":true,"tv_archive_duration":72},
+            {"id":"3","name":"LiveOnly","tv_archive":0,"tv_archive_duration":"-5"},
+            {"id":"4","name":"Plain"}]}"""), 1)
+        assertNotNull(page)
+        assertEquals(listOf(true, true, false, false), page.items.map { it.tvArchive })
+        assertEquals(listOf(48, 72, 0, 0), page.items.map { it.tvArchiveDurationHours })
+        assertFalse(page.items[0].toString().contains("localhost"))
+    }
 }

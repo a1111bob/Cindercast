@@ -121,6 +121,7 @@ fun SearchScreen(
     onSaveDefaultFilters: () -> Unit,
     /** Lists titles with the current filters without any typed text (opens a saved search made from them). */
     onBrowseFilters: (SearchFilters) -> Unit = {},
+    isKids: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var picker: FilterPicker? by remember { mutableStateOf(null) }
@@ -172,7 +173,10 @@ fun SearchScreen(
         }
         OsTextField(
             id = SEARCH_INPUT_ID, memory = memory, value = state.query, onValueChange = { state.query = it }, upId = upTarget,
-            label = "Search", hint = "Movies, shows and channels. Back closes the keyboard; then Down reaches the Search button and the results.", imeAction = ImeAction.Done,
+            label = "Search",
+            hint = if (isKids) "Movies and shows. Back closes the keyboard; then Down reaches the Search button and the results."
+            else "Movies, shows and channels. Back closes the keyboard; then Down reaches the Search button and the results.",
+            imeAction = ImeAction.Done,
             downId = SEARCH_GO_ID,
             onDone = { state.submitTick++ },
         )
@@ -182,12 +186,13 @@ fun SearchScreen(
             OsFocusable(id = SEARCH_GO_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = { state.submitTick++ }) { _ ->
                 Text("Search", style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1, modifier = Modifier.padding(horizontal = Spacing.S3, vertical = Spacing.S1))
             }
-            if (state.filters.isActive) OsFocusable(id = SEARCH_BROWSE_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = { onBrowseFilters(state.filters) }) { _ ->
+            if (state.filters.isActive && !isKids) OsFocusable(id = SEARCH_BROWSE_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = { onBrowseFilters(state.filters) }) { _ ->
                 Text("Browse titles with these filters", style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1, modifier = Modifier.padding(horizontal = Spacing.S3, vertical = Spacing.S1))
             }
         }
         if (state.filters.isActive && state.query.trim().length < SearchRanking.MIN_QUERY) Text(
-            "Filters narrow a search: type at least two letters, or choose \"Browse titles with these filters\" to list matching titles without typing" +
+            if (isKids) "Filters narrow a search: type at least two letters."
+            else "Filters narrow a search: type at least two letters, or choose \"Browse titles with these filters\" to list matching titles without typing" +
                 if (dropsCategoriesOrSubtitles(state.filters)) " (category and subtitle choices are not used there)." else ".",
             style = Tokens.Body, color = Tokens.TextSecondary,
         )
@@ -224,7 +229,7 @@ fun SearchScreen(
         }
         IndexPanel(state.index, memory, onEnableIndex, onPauseIndex)
     }
-    picker?.let { kind -> FilterPickerHost(kind, state, memory, onFiltersChange) { picker = null } }
+    picker?.let { kind -> FilterPickerHost(kind, state, memory, isKids, onFiltersChange) { picker = null } }
     }
 }
 
@@ -402,15 +407,23 @@ private fun FilterChip(id: String, label: String, active: Boolean, memory: Focus
 
 /** Builds the options for [kind] from the state and shows the picker. */
 @Composable
-private fun FilterPickerHost(kind: FilterPicker, state: SearchState, memory: FocusMemory, onChange: (SearchFilters) -> Unit, onClose: () -> Unit) {
+private fun FilterPickerHost(kind: FilterPicker, state: SearchState, memory: FocusMemory, isKids: Boolean, onChange: (SearchFilters) -> Unit, onClose: () -> Unit) {
     val f = state.filters
     when (kind) {
-        FilterPicker.TYPE -> ChoicePicker(
-            "Type", io.github.ravindren_sm.openstream.data.SearchScope.entries.map { Choice(it.name, it.label) },
-            setOf(f.scope.name), multi = false, note = "Limit results to movies, shows, live channels, or everything.",
-            memory = memory, returnFocusId = chipId(kind),
-            onToggle = { id -> onChange(f.copy(scope = io.github.ravindren_sm.openstream.data.SearchScope.valueOf(id))) }, onClose = onClose,
-        )
+        FilterPicker.TYPE -> {
+            val scopes = if (isKids) {
+                io.github.ravindren_sm.openstream.data.SearchScope.entries.filter { it != io.github.ravindren_sm.openstream.data.SearchScope.LIVE }
+            } else {
+                io.github.ravindren_sm.openstream.data.SearchScope.entries
+            }
+            ChoicePicker(
+                "Type", scopes.map { Choice(it.name, it.label) },
+                setOf(f.scope.name), multi = false,
+                note = if (isKids) "Limit results to movies, shows, or everything allowed." else "Limit results to movies, shows, live channels, or everything.",
+                memory = memory, returnFocusId = chipId(kind),
+                onToggle = { id -> onChange(f.copy(scope = io.github.ravindren_sm.openstream.data.SearchScope.valueOf(id))) }, onClose = onClose,
+            )
+        }
         FilterPicker.QUALITY -> ChoicePicker(
             "Quality", listOf(Choice("any", "Any quality")) + SearchFilters.QUALITY_OPTIONS.map { Choice(it, it) },
             setOf(f.quality ?: "any"), multi = false, note = "Matches quality markers in channel and title names.",

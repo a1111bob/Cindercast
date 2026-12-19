@@ -22,6 +22,47 @@ object GuideGrid {
     fun floorToSlot(sec: Long): Long = sec - Math.floorMod(sec, SLOT_SEC)
 
     /**
+     * Earliest scrollable window start for a channel or guide view:
+     * - For non-archive channels (`!tvArchive` or `tvArchiveDurationHours <= 0`), clamps strictly to `floorToSlot(nowSec)`.
+     * - For `tv_archive` channels, allows scrolling back to `max(nowSec - tvArchiveDurationHours * 3600L, minLoadedStartSec)`.
+     */
+    fun earliestSec(
+        nowSec: Long,
+        tvArchive: Boolean,
+        tvArchiveDurationHours: Int,
+        minLoadedStartSec: Long? = null,
+    ): Long {
+        val baseSec = floorToSlot(nowSec)
+        if (!tvArchive || tvArchiveDurationHours <= 0) return baseSec
+        val archiveStart = nowSec - tvArchiveDurationHours * 3600L
+        val clamped = if (minLoadedStartSec != null) maxOf(archiveStart, minLoadedStartSec) else archiveStart
+        return minOf(baseSec, clamped)
+    }
+
+    /**
+     * Minimum allowed `slotOffset` (negative for `tv_archive` channels when [earliestSec] < [baseSec], 0 otherwise)
+     * so `baseSec + slotOffset * SLOT_SEC` never moves earlier than [earliestSec].
+     */
+    fun minSlotOffset(baseSec: Long, earliestSec: Long): Int =
+        if (earliestSec >= baseSec) 0 else ((earliestSec - baseSec) / SLOT_SEC).toInt()
+
+    /** Clamps [slotOffset] so the window start stays at or after [earliestSec]. */
+    fun clampSlotOffset(slotOffset: Int, baseSec: Long, earliestSec: Long): Int =
+        slotOffset.coerceAtLeast(minSlotOffset(baseSec, earliestSec))
+
+    /** Converts a desired window start timestamp [newStartSec] into a clamped `slotOffset` relative to [baseSec]. */
+    fun slotOffsetFor(newStartSec: Long, baseSec: Long, earliestSec: Long): Int =
+        clampSlotOffset(((newStartSec - baseSec) / SLOT_SEC).toInt(), baseSec, earliestSec)
+
+    /** True when [programme] has ended and is eligible for catch-up playback on [channel]. */
+    fun isCatchUpAvailable(channel: LiveChannel, programme: EpgProgramme, nowSec: Long): Boolean {
+        if (programme.stopSec > nowSec) return false
+        if (programme.markArchive) return true
+        return channel.tvArchive && channel.tvArchiveDurationHours > 0 &&
+            programme.startSec >= nowSec - channel.tvArchiveDurationHours * 3600L
+    }
+
+    /**
      * One programme drawn in a row: [x] from the left edge of the time area, [width] wide. [clippedStart] and [clippedEnd] say
      * the programme continues beyond the window on that side.
      */

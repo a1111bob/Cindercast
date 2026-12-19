@@ -15,15 +15,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import io.github.ravindren_sm.openstream.ui.theme.Tokens
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -34,16 +39,20 @@ import java.util.concurrent.TimeUnit
  */
 object PosterLoader {
     private const val MAX_CONCURRENT = 4
-    private const val CACHE_BYTES = 10 * 1024 * 1024
+    internal const val CACHE_BYTES = 10 * 1024 * 1024
     private const val MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
 
     private val client = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply { maxRequests = MAX_CONCURRENT; maxRequestsPerHost = MAX_CONCURRENT })
+        .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .build()
     private val gate = Semaphore(MAX_CONCURRENT)
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
     private val cache = object : LruCache<String, ImageBitmap>(CACHE_BYTES) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 2
+        override fun sizeOf(key: String, value: ImageBitmap) =
+            value.asAndroidBitmap().allocationByteCount.coerceAtLeast(value.width * value.height * 2)
     }
 
     fun cached(url: String): ImageBitmap? = cache.get(url)
@@ -51,23 +60,38 @@ object PosterLoader {
     /** Drops every cached poster (Settings: clear cache). Posters are fetched again when next shown. */
     fun clearCache() = cache.evictAll()
 
-    /** Bytes held by the cache now (RGB_565 pixels). */
+    /** Trims the in-memory cache down to at most [maxBytes]. */
+    fun trimMemory(maxBytes: Int) = cache.trimToSize(maxBytes.coerceAtLeast(0))
+
+    /** Bytes held by the cache now (actual bitmap allocation bytes, at least RGB_565 size). */
     fun cacheBytes(): Int = cache.size()
 
-    /** Fetches and decodes [url] at about [targetWidthPx] wide; null on any failure. */
+    /** Fetches and decodes [url] at about [targetWidthPx] wide; null on any failure. Deduplicates concurrent loads for the same URL. */
     suspend fun load(url: String, targetWidthPx: Int): ImageBitmap? {
         cache.get(url)?.let { return it }
-        return withContext(Dispatchers.IO) {
-            gate.withPermit {
-                cache.get(url)?.let { return@withPermit it }
-                val bytes = try {
-                    client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                        if (!r.isSuccessful) return@withPermit null
-                        r.body?.byteStream()?.use { readCapped(it, MAX_DOWNLOAD_BYTES) }
-                    }
-                } catch (_: Exception) { null } ?: return@withPermit null
-                decode(bytes, targetWidthPx)?.asImageBitmap()?.also { cache.put(url, it) }
+        val fresh = CompletableDeferred<ImageBitmap?>()
+        val existing = inFlight.putIfAbsent(url, fresh)
+        if (existing != null) return existing.await()
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                gate.withPermit {
+                    cache.get(url)?.let { return@withPermit it }
+                    val bytes = try {
+                        client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                            if (!r.isSuccessful) return@withPermit null
+                            r.body?.byteStream()?.use { readCapped(it, MAX_DOWNLOAD_BYTES) }
+                        }
+                    } catch (_: Exception) { null } ?: return@withPermit null
+                    decode(bytes, targetWidthPx)?.asImageBitmap()?.also { cache.put(url, it) }
+                }
             }
+            fresh.complete(result)
+            result
+        } catch (t: Throwable) {
+            fresh.complete(null)
+            throw t
+        } finally {
+            inFlight.remove(url, fresh)
         }
     }
 

@@ -1,6 +1,8 @@
 package io.github.ravindren_sm.openstream.ui.screens
 
+import android.net.Uri
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -22,39 +24,37 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
-import android.net.Uri
-import androidx.activity.compose.BackHandler
-import io.github.ravindren_sm.openstream.ui.components.LanguageSubtitlesOverlay
-import io.github.ravindren_sm.openstream.ui.components.audioChoices
-import io.github.ravindren_sm.openstream.ui.components.subtitleChoices
-import kotlinx.coroutines.launch
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -63,30 +63,51 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
+import io.github.ravindren_sm.openstream.data.CatchUpPlayback
 import io.github.ravindren_sm.openstream.data.HistoryRecorder
 import io.github.ravindren_sm.openstream.data.NoHistory
 import io.github.ravindren_sm.openstream.data.PlayTarget
-import io.github.ravindren_sm.openstream.data.PlaybackRecovery
-import io.github.ravindren_sm.openstream.data.PosterUrl
-import io.github.ravindren_sm.openstream.data.SubtitleMime
-import io.github.ravindren_sm.openstream.data.TrackLabels
 import io.github.ravindren_sm.openstream.data.PlaybackMessages
+import io.github.ravindren_sm.openstream.data.PlaybackRecovery
+import io.github.ravindren_sm.openstream.data.PlaybackSpeeds
+import io.github.ravindren_sm.openstream.data.PosterUrl
 import io.github.ravindren_sm.openstream.data.ResumePolicy
 import io.github.ravindren_sm.openstream.data.ResumeStore
 import io.github.ravindren_sm.openstream.data.SeekRamp
+import io.github.ravindren_sm.openstream.data.SleepTimerController
+import io.github.ravindren_sm.openstream.data.SleepTimerPreset
 import io.github.ravindren_sm.openstream.data.StreamLink
+import io.github.ravindren_sm.openstream.data.SubtitleMime
 import io.github.ravindren_sm.openstream.data.TimeText
+import io.github.ravindren_sm.openstream.data.TrackLabels
+import io.github.ravindren_sm.openstream.data.TrackMatcher
+import io.github.ravindren_sm.openstream.data.TrackPrefKey
+import io.github.ravindren_sm.openstream.data.TrackPreferencesStore
 import io.github.ravindren_sm.openstream.data.VodPlayback
 import io.github.ravindren_sm.openstream.provider.PortalText
 import io.github.ravindren_sm.openstream.ui.components.FocusVariant
+import io.github.ravindren_sm.openstream.ui.components.LanguageSubtitlesOverlay
 import io.github.ravindren_sm.openstream.ui.components.OsFocusable
+import io.github.ravindren_sm.openstream.ui.components.SleepTimerOverlay
+import io.github.ravindren_sm.openstream.ui.components.audioChoices
+import io.github.ravindren_sm.openstream.ui.components.subtitleChoices
 import io.github.ravindren_sm.openstream.ui.focus.FocusMemory
+import io.github.ravindren_sm.openstream.ui.focus.trapFocus
+import io.github.ravindren_sm.openstream.ui.theme.Radii
 import io.github.ravindren_sm.openstream.ui.theme.Spacing
 import io.github.ravindren_sm.openstream.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+const val VOD_SPEED_BADGE_TAG = "vod-speed-badge"
+const val VOD_QUICK_BAR_TAG = "vod-quick-bar"
+const val VOD_SPEED_BTN_ID = "vod-quick-speed"
+const val VOD_SLEEP_BTN_ID = "vod-quick-sleep"
+const val VOD_TRACKS_BTN_ID = "vod-quick-tracks"
+const val VOD_QUICK_CLOSE_ID = "vod-quick-close"
 
 private sealed interface VodPlaybackState {
     data object Resolving : VodPlaybackState
@@ -102,6 +123,13 @@ private sealed interface UpNextState {
     data class Ready(val next: PlayTarget) : UpNextState
     data class Countdown(val next: PlayTarget, val secondsLeft: Int) : UpNextState
     data object None : UpNextState
+}
+
+private sealed interface VodOverlay {
+    data object None : VodOverlay
+    data object Tracks : VodOverlay
+    data object SleepTimer : VodOverlay
+    data object QuickBar : VodOverlay
 }
 
 private fun isUpNextVisible(
@@ -121,10 +149,12 @@ private const val AUTO_NEXT_SECONDS = 8            // and starts this long after
 private const val BIG_SEEK_MILLIS = 30_000L
 
 /**
- * Full-screen movie playback. Left and Right seek by 10 s (rewind and fast-forward keys by 30 s), Select or
- * play/pause toggles pause, and the position is saved every few seconds so the next play resumes there (not
- * within 15 s of the start or 45 s of the end). The bar and title show on any key and stay while paused.
- * Errors show fixed text and a retry button; Back leaves the screen (the shell handles it).
+ * Full-screen movie, episode, and catch-up playback. Left and Right seek by 10 s (rewind and fast-forward
+ * keys by 30 s), Down opens the playback speed / sleep timer quick bar, Key.S opens the sleep timer,
+ * Menu opens audio & subtitles (persisted per series/movie), and Select or play/pause toggles pause.
+ *
+ * When [target.kind] is `"CATCHUP"`, stream links resolve via [catchUpPlayback] and resume/history
+ * writes are skipped so catch-up streams never pollute Continue Watching.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -141,6 +171,9 @@ fun VodPlayerScreen(
     /** Start the next episode by itself 8 s after the end (the Settings choice). */
     autoPlayNext: Boolean = true,
     modifier: Modifier = Modifier,
+    catchUpPlayback: CatchUpPlayback? = null,
+    trackPrefs: TrackPreferencesStore? = null,
+    sleepTimer: SleepTimerController? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -149,7 +182,7 @@ fun VodPlayerScreen(
     // The pending automatic restart after a stream error, cancelled when the title changes or the viewer retries.
     val recoveryJob = remember { arrayOfNulls<Job>(1) }
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
-    var tracksOpen by remember { mutableStateOf(false) }
+    var vodOverlay by remember { mutableStateOf<VodOverlay>(VodOverlay.None) }
     var playbackState: VodPlaybackState by remember { mutableStateOf(VodPlaybackState.Resolving) }
     var buffering by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
@@ -160,6 +193,7 @@ fun VodPlayerScreen(
     var duration by remember { mutableLongStateOf(0L) }
     var notice: String? by remember { mutableStateOf(null) }
     var resumeApplied by remember { mutableStateOf(false) }
+    var speed by remember { mutableFloatStateOf(1.0f) }
     // The episode that follows: looked for near the end, offered in the last 30 s, started 8 s after the end.
     var upNextState: UpNextState by remember { mutableStateOf(UpNextState.Idle) }
     val id = target?.resumeKey
@@ -168,19 +202,38 @@ fun VodPlayerScreen(
     // (otherwise the next episode's position was saved under the previous episode's name).
     val playing by rememberUpdatedState(target)
 
+    val activeSleepTimer = sleepTimer ?: remember { SleepTimerController() }
+    LaunchedEffect(activeSleepTimer, activeSleepTimer.preset) {
+        if (activeSleepTimer.preset == SleepTimerPreset.OFF) return@LaunchedEffect
+        while (activeSleepTimer.preset != SleepTimerPreset.OFF) {
+            delay(1_000L)
+            if (activeSleepTimer.tick(1_000L)) {
+                player.playWhenReady = false
+                paused = true
+                notice = SleepTimerController.STOPPED_MESSAGE
+                break
+            }
+        }
+    }
+
+    LaunchedEffect(speed) {
+        player.setPlaybackSpeed(speed)
+    }
+
     fun knownDuration(): Long = player.duration.takeIf { it > 0 } ?: 0L
 
-    /** Saves the position, or forgets it when the title was watched to the end. */
+    /** Saves the position, or forgets it when the title was watched to the end (skipped for CATCHUP). */
     fun savePosition() {
-        val target = playing ?: return
-        val id = target.resumeKey
+        val t = playing ?: return
+        if (t.kind == CatchUpPlayback.KIND_CATCHUP) return
+        val key = t.resumeKey
         if (playbackState !is VodPlaybackState.Playing && playbackState !is VodPlaybackState.Recovering) return
         val pos = player.currentPosition
         val dur = knownDuration()
-        if (pos > 0) history.record(target, pos, dur)   // Home's Continue watching
+        if (pos > 0) history.record(t, pos, dur)   // Home's Continue watching
         when {
-            ResumePolicy.shouldSave(pos, dur) -> resume.put(id, pos)
-            dur > 0 && pos > dur - ResumePolicy.NEAR_END_MILLIS -> resume.clear(id)
+            ResumePolicy.shouldSave(pos, dur) -> resume.put(key, pos)
+            dur > 0 && pos > dur - ResumePolicy.NEAR_END_MILLIS -> resume.clear(key)
         }
     }
 
@@ -192,14 +245,17 @@ fun VodPlayerScreen(
                     if (playbackState is VodPlaybackState.Recovering) playbackState = VodPlaybackState.Playing
                     if (!resumeApplied) {
                         resumeApplied = true
-                        val start = ResumePolicy.startPosition(playing?.resumeKey?.let(resume::get), knownDuration())
-                        if (start > 0) { player.seekTo(start); notice = "Resumed at ${TimeText.format(start)}" }
+                        val t = playing
+                        if (t != null && t.kind != CatchUpPlayback.KIND_CATCHUP) {
+                            val start = ResumePolicy.startPosition(resume.get(t.resumeKey), knownDuration())
+                            if (start > 0) { player.seekTo(start); notice = "Resumed at ${TimeText.format(start)}" }
+                        }
                     }
                 }
                 if (state == Player.STATE_ENDED) {
                     playbackState = VodPlaybackState.Ended
                     val done = playing
-                    if (done != null) {
+                    if (done != null && done.kind != CatchUpPlayback.KIND_CATCHUP) {
                         resume.clear(done.resumeKey)
                         history.record(done, knownDuration(), knownDuration())   // finished: leaves Continue watching
                     }
@@ -233,6 +289,18 @@ fun VodPlayerScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Apply per-series / per-movie audio & subtitle preference once per MediaItem when tracks first arrive.
+    val trackKey = target?.let(TrackPrefKey::forTarget)
+    var trackPrefApplied by remember(id, attempt) { mutableStateOf(false) }
+    LaunchedEffect(tracks, trackKey, id, attempt) {
+        if (trackPrefs != null && trackKey != null && !trackPrefApplied && tracks.groups.isNotEmpty()) {
+            trackPrefApplied = true
+            trackPrefs.get(trackKey)?.let { pref ->
+                TrackMatcher.apply(player, tracks, pref)
+            }
+        }
+    }
+
     LaunchedEffect(id, attempt) {   // id is the resume key
         recoveryJob[0]?.cancel(); recoveryJob[0] = null
         if (target == null) { playbackState = VodPlaybackState.Failed("This title is not available."); return@LaunchedEffect }
@@ -241,9 +309,18 @@ fun VodPlayerScreen(
         resumeApplied = false
         recovery.reset()
         player.stop()
-        when (val link = withContext(Dispatchers.IO) { playback.resolve(target.file) }) {
-            is StreamLink.Failed -> playbackState = VodPlaybackState.Failed(link.message)
-            is StreamLink.Ok -> {
+        val link = withContext(Dispatchers.IO) {
+            if (target.kind == CatchUpPlayback.KIND_CATCHUP) {
+                catchUpPlayback?.resolve(target) ?: StreamLink.Failed(CatchUpPlayback.UNAVAILABLE)
+            } else {
+                playback.resolve(target.file)
+            }
+        }
+        when (link) {
+            is StreamLink.Failed -> withContext(Dispatchers.Main.immediate) {
+                playbackState = VodPlaybackState.Failed(link.message)
+            }
+            is StreamLink.Ok -> withContext(Dispatchers.Main.immediate) {
                 // External subtitle files from the portal ride along with the stream; their addresses never leave memory.
                 val subtitles = link.subtitles.mapNotNull { s ->
                     val url = PosterUrl.resolve(s.url, portalUrl) ?: return@mapNotNull null
@@ -255,6 +332,7 @@ fun VodPlayerScreen(
                 }
                 player.setMediaItem(MediaItem.Builder().setUri(link.url).setSubtitleConfigurations(subtitles).build())
                 player.prepare()
+                player.setPlaybackSpeed(speed)
                 player.playWhenReady = true
                 paused = false
                 playbackState = VodPlaybackState.Playing
@@ -273,7 +351,6 @@ fun VodPlayerScreen(
     }
 
     // Look for the next episode once the last couple of minutes begin (a few portal requests), or at the end if not yet found.
-    // The condition is a plain boolean, so the effect restarts only when it flips (a changing position would cancel the lookup).
     val isEnded = playbackState is VodPlaybackState.Ended
     val lookForNext = findNext != null && target?.kind == "EPISODE" && (isEnded || (duration > 0 && duration - position <= PREFETCH_MILLIS))
     LaunchedEffect(id, lookForNext) {
@@ -309,14 +386,17 @@ fun VodPlayerScreen(
 
     fun seekBy(delta: Long) {
         val dur = knownDuration()
-        var target = (player.currentPosition + delta).coerceAtLeast(0)
-        if (dur > 0) target = target.coerceAtMost((dur - 1_000).coerceAtLeast(0))
-        player.seekTo(target)
+        var seekTarget = (player.currentPosition + delta).coerceAtLeast(0)
+        if (dur > 0) seekTarget = seekTarget.coerceAtMost((dur - 1_000).coerceAtLeast(0))
+        player.seekTo(seekTarget)
     }
 
-    // Back closes the drawer first and hands focus back to the player.
-    fun closeTracks() { tracksOpen = false; scope.launch { withFrameNanos { }; memory.tryFocus(PLAYER_SURFACE_ID) } }
-    BackHandler(enabled = tracksOpen) { closeTracks() }
+    // Back closes any overlay first and hands focus back to the player.
+    fun closeOverlay() {
+        vodOverlay = VodOverlay.None
+        scope.launch { withFrameNanos { }; memory.tryFocus(PLAYER_SURFACE_ID) }
+    }
+    BackHandler(enabled = vodOverlay != VodOverlay.None) { closeOverlay() }
 
     val requester = remember { memory.requesterFor(PLAYER_SURFACE_ID) }
     DisposableEffect(Unit) { onDispose { memory.release(PLAYER_SURFACE_ID) } }
@@ -329,14 +409,17 @@ fun VodPlayerScreen(
             .onFocusChanged { if (it.isFocused) memory.focusedId = PLAYER_SURFACE_ID }
             .focusable()
             .onKeyEvent { e ->
-                // While the drawer is open it owns the keys. Back closes it here (on key release, consuming both events)
-                // so it works wherever focus is; the system Back handler below stays as a fallback.
-                if (tracksOpen && e.key == Key.Back) { if (e.type == KeyEventType.KeyUp) closeTracks(); return@onKeyEvent true }
+                if (vodOverlay != VodOverlay.None && e.key == Key.Back) {
+                    if (e.type == KeyEventType.KeyUp) closeOverlay()
+                    return@onKeyEvent true
+                }
                 if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
-                if (tracksOpen) return@onKeyEvent false
+                if (vodOverlay != VodOverlay.None) return@onKeyEvent false
                 overlayTick++
                 when (e.key) {
-                    Key.Menu, Key.Captions, Key.L -> { tracksOpen = true; true }
+                    Key.Menu, Key.Captions, Key.L -> { vodOverlay = VodOverlay.Tracks; true }
+                    Key.S -> { vodOverlay = VodOverlay.SleepTimer; true }
+                    Key.DirectionDown -> { vodOverlay = VodOverlay.QuickBar; true }
                     Key.DirectionLeft -> { seekBy(-SeekRamp.stepMillis(e.nativeKeyEvent.repeatCount)); true }
                     Key.DirectionRight -> { seekBy(SeekRamp.stepMillis(e.nativeKeyEvent.repeatCount)); true }
                     Key.MediaRewind -> { seekBy(-BIG_SEEK_MILLIS); true }
@@ -380,14 +463,40 @@ fun VodPlayerScreen(
             exit = fadeOut(tween(160)),
         ) {
             target?.let { t ->
-                Text(
-                    PortalText.decodeEntities(t.title), style = Tokens.TitleMedium, color = Tokens.TextPrimary, maxLines = 1,
-                    modifier = Modifier.background(Tokens.BgCanvas.copy(alpha = 0.7f)).padding(Spacing.S2),
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.S2),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        PortalText.decodeEntities(t.title), style = Tokens.TitleMedium, color = Tokens.TextPrimary, maxLines = 1,
+                        modifier = Modifier.background(Tokens.BgCanvas.copy(alpha = 0.7f)).padding(Spacing.S2),
+                    )
+                    if (speed != 1.0f) {
+                        Text(
+                            PlaybackSpeeds.label(speed),
+                            style = Tokens.Mono,
+                            color = Tokens.AccentPrimary,
+                            modifier = Modifier
+                                .testTag(VOD_SPEED_BADGE_TAG)
+                                .background(Tokens.BgCanvas.copy(alpha = 0.78f), RoundedCornerShape(Radii.Sm))
+                                .padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                        )
+                    }
+                    activeSleepTimer.formatRemaining()?.let { rem ->
+                        Text(
+                            "Sleep $rem",
+                            style = Tokens.Mono,
+                            color = Tokens.TextSecondary,
+                            modifier = Modifier
+                                .background(Tokens.BgCanvas.copy(alpha = 0.78f), RoundedCornerShape(Radii.Sm))
+                                .padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                        )
+                    }
+                }
             }
         }
         AnimatedVisibility(
-            visible = showOsd,
+            visible = showOsd && vodOverlay == VodOverlay.None,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn(tween(160)) + slideInVertically(tween(160, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))) { it / 6 },
             exit = fadeOut(tween(160)) + slideOutVertically(tween(160, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))) { it / 6 },
@@ -430,11 +539,126 @@ fun VodPlayerScreen(
             }
         }
 
-        if (tracksOpen) {
-            LanguageSubtitlesOverlay(
-                audio = audioChoices(player, tracks), subtitles = subtitleChoices(player, tracks), memory = memory,
-                onDone = ::closeTracks,
+        when (vodOverlay) {
+            VodOverlay.None -> {}
+            VodOverlay.Tracks -> LanguageSubtitlesOverlay(
+                audio = audioChoices(player, tracks) { lang, label ->
+                    if (trackPrefs != null && trackKey != null) {
+                        trackPrefs.saveAudio(trackKey, lang, label)
+                    }
+                },
+                subtitles = subtitleChoices(player, tracks) { lang, label, disabled ->
+                    if (trackPrefs != null && trackKey != null) {
+                        trackPrefs.saveSubtitle(trackKey, lang, label, disabled)
+                    }
+                },
+                memory = memory,
+                onDone = ::closeOverlay,
+                onOpenSleepTimer = { vodOverlay = VodOverlay.SleepTimer },
+                sleepTimerLabel = activeSleepTimer.preset.label,
+                speedLabel = PlaybackSpeeds.label(speed),
+                onCycleSpeed = {
+                    speed = PlaybackSpeeds.next(speed)
+                    overlayTick++
+                },
             )
+            VodOverlay.SleepTimer -> SleepTimerOverlay(
+                controller = activeSleepTimer,
+                memory = memory,
+                onClose = ::closeOverlay,
+            )
+            VodOverlay.QuickBar -> VodQuickBarOverlay(
+                speed = speed,
+                sleepLabel = activeSleepTimer.preset.label,
+                memory = memory,
+                onCycleSpeed = {
+                    speed = PlaybackSpeeds.next(speed)
+                    overlayTick++
+                },
+                onOpenSleepTimer = { vodOverlay = VodOverlay.SleepTimer },
+                onOpenTracks = { vodOverlay = VodOverlay.Tracks },
+                onClose = ::closeOverlay,
+            )
+        }
+    }
+}
+
+@Composable
+private fun VodQuickBarOverlay(
+    speed: Float,
+    sleepLabel: String,
+    memory: FocusMemory,
+    onCycleSpeed: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onOpenTracks: () -> Unit,
+    onClose: () -> Unit,
+) {
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        memory.tryFocus(VOD_SPEED_BTN_ID)
+    }
+
+    Box(
+        modifier = Modifier
+            .testTag(VOD_QUICK_BAR_TAG)
+            .fillMaxSize()
+            .trapFocus()
+            .onPreviewKeyEvent { e ->
+                when {
+                    e.key == Key.Back -> {
+                        if (e.type == KeyEventType.KeyUp) onClose()
+                        true
+                    }
+                    e.key == Key.DirectionUp -> {
+                        if (e.type == KeyEventType.KeyDown) onClose()
+                        true
+                    }
+                    else -> false
+                }
+            },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Spacing.SafeHorizontal, Spacing.SafeVertical)
+                .background(Tokens.Surface1.copy(alpha = 0.96f), RoundedCornerShape(Radii.Lg))
+                .padding(Spacing.S2),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.S2, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OsFocusable(id = VOD_SPEED_BTN_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onCycleSpeed) { _ ->
+                Text(
+                    "Speed: ${PlaybackSpeeds.label(speed)}",
+                    style = Tokens.BodyLarge,
+                    color = if (speed != 1.0f) Tokens.AccentPrimary else Tokens.TextPrimary,
+                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                )
+            }
+            OsFocusable(id = VOD_SLEEP_BTN_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onOpenSleepTimer) { _ ->
+                Text(
+                    "Sleep: $sleepLabel",
+                    style = Tokens.BodyLarge,
+                    color = Tokens.TextPrimary,
+                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                )
+            }
+            OsFocusable(id = VOD_TRACKS_BTN_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onOpenTracks) { _ ->
+                Text(
+                    "Audio & Subtitles",
+                    style = Tokens.BodyLarge,
+                    color = Tokens.TextPrimary,
+                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                )
+            }
+            OsFocusable(id = VOD_QUICK_CLOSE_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = onClose) { _ ->
+                Text(
+                    "Done",
+                    style = Tokens.BodyLarge,
+                    color = Tokens.TextSecondary,
+                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                )
+            }
         }
     }
 }
@@ -458,7 +682,7 @@ private fun ProgressBar(position: Long, duration: Long, modifier: Modifier = Mod
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(TimeText.format(position), style = Tokens.Mono, color = Tokens.TextPrimary)
-            Text("Left / Right: skip · Menu: audio & subtitles", style = Tokens.Body, color = Tokens.TextSecondary)
+            Text("Left / Right: skip · Down: speed & timer · Menu: audio & subtitles", style = Tokens.Body, color = Tokens.TextSecondary)
             Text(if (duration > 0) "-" + TimeText.format((duration - position).coerceAtLeast(0)) + "  of  " + TimeText.format(duration) else "", style = Tokens.Mono, color = Tokens.TextSecondary)
         }
     }

@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -28,32 +29,34 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import io.github.ravindren_sm.openstream.data.CatalogResult
-import io.github.ravindren_sm.openstream.data.GuideLoader
-import io.github.ravindren_sm.openstream.data.LiveCatalog
-import io.github.ravindren_sm.openstream.data.LivePlayback
-import io.github.ravindren_sm.openstream.ui.components.ChannelPreview
+import io.github.ravindren_sm.openstream.data.GameGroup
+import io.github.ravindren_sm.openstream.data.GameGroups
 import io.github.ravindren_sm.openstream.data.GamesSearch
+import io.github.ravindren_sm.openstream.data.GuideLoader
 import io.github.ravindren_sm.openstream.data.League
 import io.github.ravindren_sm.openstream.data.Leagues
+import io.github.ravindren_sm.openstream.data.LiveCatalog
+import io.github.ravindren_sm.openstream.data.LivePlayback
 import io.github.ravindren_sm.openstream.data.PagedChannels
 import io.github.ravindren_sm.openstream.data.SportsLogic
+import io.github.ravindren_sm.openstream.data.SportsReminderLogic
+import io.github.ravindren_sm.openstream.data.VodCategory
 import io.github.ravindren_sm.openstream.data.VodKind
+import io.github.ravindren_sm.openstream.provider.EpgProgramme
 import io.github.ravindren_sm.openstream.provider.LiveChannel
 import io.github.ravindren_sm.openstream.provider.LiveGenre
 import io.github.ravindren_sm.openstream.provider.PortalText
-import io.github.ravindren_sm.openstream.data.VodCategory
+import io.github.ravindren_sm.openstream.ui.components.ChannelPreview
 import io.github.ravindren_sm.openstream.ui.components.FocusVariant
 import io.github.ravindren_sm.openstream.ui.components.OsFocusable
+import io.github.ravindren_sm.openstream.ui.components.onMenuKey
 import io.github.ravindren_sm.openstream.ui.focus.FocusMemory
 import io.github.ravindren_sm.openstream.ui.focus.enterAt
 import io.github.ravindren_sm.openstream.ui.theme.Spacing
 import io.github.ravindren_sm.openstream.ui.theme.Tokens
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
-import io.github.ravindren_sm.openstream.data.GameGroups
-import io.github.ravindren_sm.openstream.data.GameGroup
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** One line of the Sports rail. */
@@ -133,8 +136,8 @@ fun sportsRowFocusId(i: Int) = "sports-row-$i"
 const val SPORTS_MORE_ID = "sports-nfl-more"
 
 /**
- * Sports: the live sports groups with what is on now and next on each channel (so a channel does not have to be opened to
- * see what it shows), an NFL search across the likely channels' guides, and the on-demand sports categories.
+ * Sports: the live sports groups with what is on now and next on each channel, league game searches across guides
+ * (with Menu-key reminder toggles and bell badges on upcoming games), and the on-demand sports categories.
  */
 @Composable
 fun SportsScreen(
@@ -150,11 +153,25 @@ fun SportsScreen(
     memory: FocusMemory,
     onOpenChannel: (channels: List<LiveChannel>, index: Int) -> Unit,
     onOpenOnDemand: (SportsEntry.OnDemand) -> Unit,
+    reminderIds: Set<String> = emptySet(),
+    onToggleReminder: (LiveChannel, EpgProgramme) -> Unit = { _, _ -> },
+    hiddenCategoryIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier,
 ) {
     var nowSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); nowSec = System.currentTimeMillis() / 1000 } }
-    val entry = entries.getOrNull(state.selected) ?: SportsEntry.Games(League.NFL)
+
+    val visibleEntries = remember(entries, hiddenCategoryIds) {
+        if (hiddenCategoryIds.isEmpty()) entries
+        else entries.filterNot { e ->
+            (e is SportsEntry.Live && e.genre.id in hiddenCategoryIds) ||
+                (e is SportsEntry.OnDemand && e.category.id in hiddenCategoryIds)
+        }
+    }
+    val visibleGenres = remember(allGenres, hiddenCategoryIds) {
+        if (hiddenCategoryIds.isEmpty()) allGenres else allGenres.filterNot { it.id in hiddenCategoryIds }
+    }
+    val entry = visibleEntries.getOrNull(state.selected) ?: SportsEntry.Games(League.NFL)
 
     Row(
         modifier.fillMaxSize()
@@ -164,13 +181,13 @@ fun SportsScreen(
         horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
     ) {
         Column(Modifier.width(440.dp).fillMaxHeight()) {
-            if (entries.size <= 1 && loading) Text(if (connected) "Loading sports groups…" else "Waiting for the portal connection…", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
+            if (visibleEntries.size <= 1 && loading) Text(if (connected) "Loading sports groups…" else "Waiting for the portal connection…", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
             LazyColumn(
                 state = state.railState, verticalArrangement = Arrangement.spacedBy(Spacing.S1),
                 modifier = Modifier.enterAt(memory) { sportsRailFocusId(state.selected) },
             ) {
-                itemsIndexed(entries, key = { i, e -> "$i:${e.label}" }) { i, e ->
-                    val prev = entries.getOrNull(i - 1)
+                itemsIndexed(visibleEntries, key = { i, e -> "$i:${e.label}" }) { i, e ->
+                    val prev = visibleEntries.getOrNull(i - 1)
                     // Section headings where the kind of entry changes.
                     val heading = when {
                         e is SportsEntry.Games && prev == null -> "Games in the guide"
@@ -200,7 +217,10 @@ fun SportsScreen(
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
             when (entry) {
-                is SportsEntry.Games -> GamesPane(entry.league, state, allGenres, connected, nowSec, memory, playback, onOpenChannel)
+                is SportsEntry.Games -> GamesPane(
+                    entry.league, state, visibleGenres, connected, nowSec, memory, playback,
+                    reminderIds, onToggleReminder, onOpenChannel,
+                )
                 is SportsEntry.Live -> LivePane(state, loader, playback, nowSec, memory, onOpenChannel)
                 is SportsEntry.OnDemand -> Unit
             }
@@ -260,16 +280,20 @@ private fun LivePane(state: SportsState, loader: GuideLoader, playback: LivePlay
 
 @Composable
 private fun GamesPane(
-    league: League, state: SportsState, allGenres: List<LiveGenre>, connected: Boolean, nowSec: Long, memory: FocusMemory,
-    playback: LivePlayback, onOpenChannel: (List<LiveChannel>, Int) -> Unit,
+    league: League,
+    state: SportsState,
+    allGenres: List<LiveGenre>,
+    connected: Boolean,
+    nowSec: Long,
+    memory: FocusMemory,
+    playback: LivePlayback,
+    reminderIds: Set<String>,
+    onToggleReminder: (LiveChannel, EpgProgramme) -> Unit,
+    onOpenChannel: (List<LiveChannel>, Int) -> Unit,
 ) {
     val search = state.games
     var more by remember { mutableIntStateOf(0) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    // The search normally runs in the background (see the shell), but only while nothing plays, and it stops when playback
-    // starts. A viewer who goes straight to a channel each time can leave it unfinished for days (a run showed a five-day-old
-    // list). So opening Sports starts or resumes the pass here when the last finished one is over an hour old; this screen
-    // plays nothing full screen. If the background pass is under way this call waits for it and then does nothing.
     LaunchedEffect(connected, allGenres.size) {
         if (connected && allGenres.isNotEmpty() && (search.running || search.due())) withContext(Dispatchers.IO) { search.refresh(allGenres) }
     }
@@ -280,7 +304,6 @@ private fun GamesPane(
     val lastFull = if (search.finishedAt > 0) " · last full check ${dayAndTime(context, search.finishedAt / 1000, nowSec)}" else ""
     val status = when {
         (search.stale(nowSec) || search.progressive) && !connected -> "Waiting for the portal connection…$lastFull"
-        // A fresh search (nothing saved was still on): what it has found so far is shown as it comes.
         search.stale(nowSec) || search.progressive -> "Looking for games in the guides: ${search.current.ifBlank { "…" }} · ${search.checked} of ${search.queued} channels$lastFull"
         search.running -> "$updated · checking again in the background (${search.checked} of ${search.queued} channels)"
         else -> "$updated · from the guides of ${if (search.extended) "the sports and network channels" else "the league groups, the US and Canadian networks, ESPN, Paramount+, Peacock, DAZN and Sky Sports"}"
@@ -292,8 +315,6 @@ private fun GamesPane(
     val singles = if (league == League.NFL) list.filter { !it.game } else list
     val rows: List<GamesRow> = games.map { GamesRow.Game(it) } + singles.map { GamesRow.Single(it) }
     val channels = rows.map { it.listing.channel }
-    // NFL: the team channels, listed under the games whatever their guide says (they have none). Their rows continue the
-    // games' row numbering, so focus ids and the list's item indexes stay the same.
     LaunchedEffect(league, connected, allGenres.size) {
         if (league == League.NFL && connected && allGenres.isNotEmpty()) withContext(Dispatchers.IO) { state.loadTeamChannels(allGenres) }
     }
@@ -302,15 +323,13 @@ private fun GamesPane(
     val scope = rememberCoroutineScope()
     val open = games.firstOrNull { it.key == state.openGame }
     if (open != null) {
-        GamePage(open, teams, state, memory, playback, onOpenChannel) {
+        GamePage(open, teams, state, nowSec, memory, playback, reminderIds, onToggleReminder, onOpenChannel) {
             val row = games.indexOfFirst { it.key == open.key }.coerceAtLeast(0)
             state.openGame = null
             scope.launch { androidx.compose.runtime.withFrameNanos { }; androidx.compose.runtime.withFrameNanos { }; memory.tryFocus(sportsRowFocusId(row)) }
         }
         return
     }
-    // Games are sorted to the top as they are found. A lazy list keeps its first visible row in place when rows are added
-    // above it, which would push the new games off the top, so stay at the top until the viewer moves into the results.
     LaunchedEffect(list.size, league) {
         if (memory.focusedId?.startsWith("sports-row-") != true) state.listState.scrollToItem(0)
     }
@@ -329,10 +348,16 @@ private fun GamesPane(
                 !isGame && (i == 0 || rows[i - 1] is GamesRow.Game || rows[i - 1].listing.game) -> if (rows.any { it is GamesRow.Game || it.listing.game }) "${league.label} shows" else "No games in the guide yet · ${league.label} shows"
                 else -> null
             }
+            val p = l.programme
+            val hasReminder = p != null && SportsReminderLogic.reminderId(l.channel.id, p.startSec) in reminderIds
+            val canRemind = p != null && (p.startSec > nowSec || hasReminder)
             Column {
             heading?.let { Text(it, style = Tokens.TitleMedium, color = Tokens.TextPrimary, modifier = Modifier.padding(top = if (i == 0) 0.dp else Spacing.S2, bottom = Spacing.S1)) }
             OsFocusable(
-                id = sportsRowFocusId(i), memory = memory, variant = FocusVariant.ROW, modifier = Modifier.fillMaxWidth(),
+                id = sportsRowFocusId(i), memory = memory, variant = FocusVariant.ROW,
+                modifier = Modifier.fillMaxWidth().onMenuKey {
+                    if (canRemind && p != null) onToggleReminder(l.channel, p)
+                },
                 onSelect = {
                     if (game == null) onOpenChannel(channels, i) else {
                         state.openGame = game.key
@@ -342,7 +367,6 @@ private fun GamesPane(
                 },
                 onFocusChange = { f -> if (f) previewed = l.channel else if (previewed?.id == l.channel.id) previewed = null },
             ) { _ ->
-                val p = l.programme
                 val live = game?.live ?: l.live
                 val whenText = when {
                     p == null -> ""
@@ -356,7 +380,12 @@ private fun GamesPane(
                         Text(PortalText.decodeEntities(l.channel.name), style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(title, style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S1)) {
+                            Text(title, style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            if (hasReminder) {
+                                Text("🔔", style = Tokens.BodyLarge, color = Tokens.StatusWarning, maxLines = 1)
+                            }
+                        }
                         Text(whenText, style = Tokens.Body, color = if (live) Tokens.AccentPrimary else Tokens.TextSecondary, maxLines = 1)
                     }
                     if (game != null) {
@@ -401,7 +430,7 @@ private fun GamesPane(
     Column(Modifier.width(PREVIEW_WIDTH).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(Spacing.S1)) {
         ChannelPreview(previewed, playback)
         Text(
-            if (previewed != null) "Live picture, no sound. Select opens the channel full screen." else "Move to a game to see what the channel shows.",
+            if (previewed != null) "Live picture, no sound. Select opens the channel · Menu sets reminder." else "Move to a game to see what the channel shows.",
             style = Tokens.Body, color = Tokens.TextSecondary,
         )
     }
@@ -426,8 +455,16 @@ private fun ownChannels(game: GameGroup, teamChannels: List<LiveChannel>): List<
  */
 @Composable
 private fun GamePage(
-    game: GameGroup, teamChannels: List<LiveChannel>, state: SportsState, memory: FocusMemory, playback: LivePlayback,
-    onOpenChannel: (List<LiveChannel>, Int) -> Unit, onBack: () -> Unit,
+    game: GameGroup,
+    teamChannels: List<LiveChannel>,
+    state: SportsState,
+    nowSec: Long,
+    memory: FocusMemory,
+    playback: LivePlayback,
+    reminderIds: Set<String>,
+    onToggleReminder: (LiveChannel, EpgProgramme) -> Unit,
+    onOpenChannel: (List<LiveChannel>, Int) -> Unit,
+    onBack: () -> Unit,
 ) {
     androidx.activity.compose.BackHandler { onBack() }
     val own = ownChannels(game, teamChannels)
@@ -442,15 +479,23 @@ private fun GamePage(
         ) {
             itemsIndexed(channels, key = { i, c -> "$i:${c.id}" }) { i, ch ->
                 val programme = game.feeds.getOrNull(i)?.programme
+                val hasReminder = programme != null && SportsReminderLogic.reminderId(ch.id, programme.startSec) in reminderIds
+                val canRemind = programme != null && (programme.startSec > nowSec || hasReminder)
                 OsFocusable(
-                    id = sportsRowFocusId(i), memory = memory, variant = FocusVariant.ROW, modifier = Modifier.fillMaxWidth(),
+                    id = sportsRowFocusId(i), memory = memory, variant = FocusVariant.ROW,
+                    modifier = Modifier.fillMaxWidth().onMenuKey { if (canRemind && programme != null) onToggleReminder(ch, programme) },
                     onSelect = { onOpenChannel(channels, i) },
                     onFocusChange = { f -> if (f) previewed = ch else if (previewed?.id == ch.id) previewed = null },
                 ) { _ ->
                     Row(Modifier.fillMaxWidth().height(80.dp).padding(horizontal = Spacing.S2), verticalAlignment = Alignment.CenterVertically) {
                         Text(ch.number, style = Tokens.Mono, color = Tokens.TextSecondary, maxLines = 1, modifier = Modifier.width(120.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(PortalText.decodeEntities(ch.name), style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S1)) {
+                                Text(PortalText.decodeEntities(ch.name), style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                if (hasReminder) {
+                                    Text("🔔", style = Tokens.BodyLarge, color = Tokens.StatusWarning, maxLines = 1)
+                                }
+                            }
                             Text(programme?.let { PortalText.decodeEntities(it.name) } ?: "Team channel", style = Tokens.Body, color = Tokens.TextSecondary, maxLines = 1)
                         }
                     }

@@ -35,8 +35,8 @@ android {
         // minSdk 25 keeps room for older Fire TV models; the test device is API 30.
         minSdk = 25
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 4
+        versionName = providers.gradleProperty("versionName").orNull ?: "0.1.3"
 
         // The device has no 64-bit ABI, so ship the 32-bit ABI only. Pass -Pemulator=true for an arm64 emulator build.
         ndk {
@@ -87,6 +87,26 @@ android {
     buildFeatures {
         compose = true
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+
+    androidResources {
+        localeFilters += listOf("en")
+    }
+
+    packaging {
+        resources {
+            excludes += listOf(
+                "DebugProbesKt.bin",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/*.version",
+                "META-INF/androidx/**/LICENSE.txt",
+            )
+        }
+    }
 }
 
 dependencies {
@@ -117,6 +137,15 @@ dependencies {
     testImplementation(libs.junit4)
     testImplementation(libs.kotlin.test.junit)
     testImplementation(libs.okhttp.mockwebserver)   // local fake portal; tests never touch the provider
+    testImplementation(libs.robolectric)
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
+    constraints {
+        // Android Studio's bundled JBR is JDK 25 (classfile version 69); Robolectric 4.14.1 ships ASM 9.7.1 which stops at 68.
+        for (artifact in listOf("asm", "asm-commons", "asm-tree", "asm-util", "asm-analysis")) {
+            testImplementation("org.ow2.asm:$artifact:9.8")
+        }
+    }
 }
 
 // Room exports its database structure as JSON so schema changes are visible in review and migrations can be tested.

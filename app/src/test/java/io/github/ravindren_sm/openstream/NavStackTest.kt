@@ -1,5 +1,6 @@
 package io.github.ravindren_sm.openstream
 
+import io.github.ravindren_sm.openstream.nav.KidsRoutes
 import io.github.ravindren_sm.openstream.nav.NavStack
 import io.github.ravindren_sm.openstream.nav.Route
 import io.github.ravindren_sm.openstream.nav.tabFocusId
@@ -101,7 +102,27 @@ class NavStackTest {
             listOf("Home", "Live TV", "TV Guide", "Sports", "Movies", "Shows", "Search", "Saved", "Favorites", "Settings"),
             Route.TABS.map { it.label },
         )
+        assertTrue(!Route.MULTI_VIEW.isTab && Route.MULTI_VIEW !in Route.TABS)
         assertFailsWith<IllegalArgumentException> { NavStack.start().resetToTab(Route.MOVIE_DETAIL) }
+        assertFailsWith<IllegalArgumentException> { NavStack.start().resetToTab(Route.MULTI_VIEW) }
+    }
+
+    @Test fun `kids route gating blocks multi-view and live routes while keeping search`() {
+        assertTrue(!KidsRoutes.isAllowed(Route.MULTI_VIEW, isKids = true))
+        assertTrue(!KidsRoutes.isAllowed(Route.LIVE_TV, isKids = true))
+        assertTrue(!KidsRoutes.isAllowed(Route.LIVE_PLAYER, isKids = true))
+        assertTrue(!KidsRoutes.isAllowed(Route.TV_GUIDE, isKids = true))
+        assertTrue(!KidsRoutes.isAllowed(Route.SPORTS, isKids = true))
+        assertTrue(!KidsRoutes.isAllowed(Route.SAVED, isKids = true))
+        assertTrue(KidsRoutes.isAllowed(Route.SEARCH, isKids = true))
+        assertTrue(KidsRoutes.isAllowed(Route.HOME, isKids = true))
+        assertTrue(KidsRoutes.isAllowed(Route.MULTI_VIEW, isKids = false))
+
+        assertEquals(
+            listOf(Route.HOME, Route.MOVIES, Route.SHOWS, Route.SEARCH, Route.FAVORITES, Route.SETTINGS),
+            KidsRoutes.tabs(isKids = true),
+        )
+        assertEquals(Route.TABS, KidsRoutes.tabs(isKids = false))
     }
 }
 

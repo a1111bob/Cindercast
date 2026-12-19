@@ -34,7 +34,7 @@ class TextFilter(words: Collection<String> = DEFAULT_WORDS) {
 
         /** Sexual, abusive and drug words that have no place in a child's list of titles. Edited here; adults may add more later. */
         val DEFAULT_WORDS: List<String> = listOf(
-            "porn", "porno", "pornographic", "xxx", "sex", "sexy", "sexual", "sexting", "nude", "nudes", "nudity", "naked", "topless",
+            "porn", "porno", "pornographic", "pornography", "xxx", "sex", "sexy", "sexual", "sexting", "nude", "nudes", "nudity", "naked", "topless",
             "erotic", "erotica", "fetish", "bdsm", "orgy", "hentai", "stripper", "strippers", "strip club", "escort", "escorts",
             "fuck", "fucking", "fucked", "motherfucker", "shit", "bitch", "bitches", "slut", "whore", "cunt", "bastard",
             "rape", "raped", "rapist", "molest", "incest", "cocaine", "heroin", "meth", "adult", "adults only", "18+",

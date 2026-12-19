@@ -54,6 +54,7 @@ import kotlinx.coroutines.withContext
 fun guideRowFocusId(i: Int) = "guide-row-$i"
 const val GUIDE_GROUP_ID = "guide-group"
 const val GUIDE_SEARCH_ID = "guide-search"
+const val GUIDE_MINI_PLAYER_ID = "guide-mini-player"
 const val FAVORITES_GROUP = "fav"
 
 sealed interface GuideMode {
@@ -70,7 +71,7 @@ class GuideState {
     var groupTitle by mutableStateOf("")
     var channels: PagedChannels by mutableStateOf(PagedChannels { CatalogResult.Failed(LiveCatalog.NOT_CONNECTED) })
         private set
-    /** The time window starts this many half hours after the current half hour. */
+    /** The time window starts this many half hours after the current half hour (negative for past catch-up windows). */
     var slotOffset by mutableIntStateOf(0)
     /** The programme search is open (it replaces the grid, so coming back from the player lands in it). */
     var mode: GuideMode by mutableStateOf(GuideMode.Grid)
@@ -86,10 +87,9 @@ internal fun timeText(context: android.content.Context, sec: Long) = android.tex
 
 /**
  * TV Guide: a time grid. Rows are the channels of a group (or the favorites) with their number and name at the left; programme
- * cells run across a window of about two and a half hours that scrolls through what the loaded guides cover. The portal gives a
- * guide one channel at a time, so a row asks for its channel's programmes when it first appears on screen (one request at a
- * time) and the loader keeps them for ten minutes. Select plays the channel; the list is what zapping then moves through.
- * "Search programmes" looks through the loaded guides and the favorites' channels (see [ProgrammeSearchLayer]).
+ * cells run across a window of about two and a half hours that scrolls through what the loaded guides cover (including past
+ * windows for `tv_archive` catch-up channels). Select plays the channel (or catch-up on past `tv_archive` programmes), and
+ * Menu on an upcoming programme toggles a reminder.
  */
 @Composable
 fun GuideScreen(
@@ -104,11 +104,18 @@ fun GuideScreen(
     modifier: Modifier = Modifier,
     /** The favorites' channels, searched by the programme search (asked when the search opens). */
     favoriteChannels: () -> List<LiveChannel> = { emptyList() },
+    onOpenCatchUp: (LiveChannel, EpgProgramme) -> Unit = { _, _ -> },
+    reminderIds: Set<String> = emptySet(),
+    onToggleReminder: (LiveChannel, EpgProgramme) -> Unit = { _, _ -> },
+    hiddenCategoryIds: Set<String> = emptySet(),
+    miniPlayerActive: Boolean = false,
+    onFocusMiniPlayer: (() -> Unit)? = null,
 ) {
     var picking by remember { mutableStateOf(false) }
     var nowSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); nowSec = System.currentTimeMillis() / 1000 } }
 
+    val visibleGenres = remember(genres, hiddenCategoryIds) { genres.filterNot { it.id in hiddenCategoryIds } }
     val paged = state.channels
     val listState = rememberLazyListState()
     LaunchedEffect(paged) {
@@ -145,6 +152,12 @@ fun GuideScreen(
                         Text("Search programmes", style = Tokens.BodyLarge, color = Tokens.AccentPrimary,
                             modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
                     }
+                    if (miniPlayerActive && onFocusMiniPlayer != null) {
+                        OsFocusable(id = GUIDE_MINI_PLAYER_ID, memory = memory, variant = FocusVariant.BUTTON, modifier = downToFirstRow, onSelect = onFocusMiniPlayer) { _ ->
+                            Text("Mini-player", style = Tokens.BodyLarge, color = Tokens.AccentPrimary,
+                                modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                        }
+                    }
                 }
                 when {
                     paged.items.isEmpty() && paged.error == null && !paged.exhausted ->
@@ -153,7 +166,11 @@ fun GuideScreen(
                     paged.items.isEmpty() -> Text("No channels in this group.", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
                     else -> GuideTimeGrid(
                         state = state, channels = paged.items, listState = listState, loader = loader, nowSec = nowSec, memory = memory,
-                        onOpenChannel = { i -> onOpenChannel(paged.items, i) }, modifier = Modifier.weight(1f),
+                        onOpenChannel = { i -> onOpenChannel(paged.items, i) },
+                        onOpenCatchUp = onOpenCatchUp,
+                        reminderIds = reminderIds,
+                        onToggleReminder = onToggleReminder,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -161,7 +178,7 @@ fun GuideScreen(
         if (picking) {
             val options = buildList {
                 if (favoriteCount > 0) add(Choice(FAVORITES_GROUP, "Favorites"))
-                genres.forEach { add(Choice(it.id, PortalText.decodeEntities(it.title))) }
+                visibleGenres.forEach { add(Choice(it.id, PortalText.decodeEntities(it.title))) }
             }
             ChoicePicker(
                 "Group", options, setOf(state.groupId.orEmpty()), multi = false,

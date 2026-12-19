@@ -59,14 +59,20 @@ private sealed interface PreviewState {
 /**
  * A small muted live picture of [channel], for beside a channel list: what the channel is showing, without opening it. It
  * starts after focus has rested on the channel for [PREVIEW_SETTLE_MILLIS], plays with no sound and a small buffer, and stops
- * when [channel] becomes null (focus left the list), the app leaves the screen, or the screen goes away. Select on the row
- * still opens the full player with sound. Not focusable: the D-pad never lands here.
+ * when [channel] becomes null (focus left the list), [miniPlayerActive] is true (single live stream invariant), the app leaves
+ * the screen, or the screen goes away. Select on the row still opens the full player with sound. Not focusable: the D-pad
+ * never lands here.
  *
  * Each preview is one create_link request and one stream, like opening the channel; at most one runs at a time.
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun ChannelPreview(channel: LiveChannel?, playback: LivePlayback, modifier: Modifier = Modifier) {
+fun ChannelPreview(
+    channel: LiveChannel?,
+    playback: LivePlayback,
+    modifier: Modifier = Modifier,
+    miniPlayerActive: Boolean = false,
+) {
     val context = LocalContext.current
     val player = remember { createStreamPlayer(context, preview = true).also { it.volume = 0f } }
     var previewState by remember { mutableStateOf<PreviewState>(PreviewState.Empty) }
@@ -102,9 +108,9 @@ fun ChannelPreview(channel: LiveChannel?, playback: LivePlayback, modifier: Modi
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(channel?.id) {
+    LaunchedEffect(channel?.id, miniPlayerActive) {
         player.stop(); player.clearMediaItems()
-        if (channel == null) {
+        if (channel == null || miniPlayerActive) {
             previewState = PreviewState.Empty
             return@LaunchedEffect
         }
@@ -112,8 +118,8 @@ fun ChannelPreview(channel: LiveChannel?, playback: LivePlayback, modifier: Modi
         delay(PREVIEW_SETTLE_MILLIS)
         previewState = PreviewState.Resolving(channel)
         when (val link = withContext(Dispatchers.IO) { playback.resolve(channel) }) {
-            is StreamLink.Failed -> previewState = PreviewState.Unavailable
-            is StreamLink.Ok -> {
+            is StreamLink.Failed -> withContext(Dispatchers.Main.immediate) { previewState = PreviewState.Unavailable }
+            is StreamLink.Ok -> withContext(Dispatchers.Main.immediate) {
                 player.setMediaItem(MediaItem.fromUri(link.url))
                 player.prepare()
                 player.playWhenReady = true
@@ -140,7 +146,7 @@ fun ChannelPreview(channel: LiveChannel?, playback: LivePlayback, modifier: Modi
         )
         when (val state = previewState) {
             PreviewState.Empty -> Text(
-                "Move to a channel to see what it shows",
+                if (miniPlayerActive) "Mini-player is playing" else "Move to a channel to see what it shows",
                 style = Tokens.Body,
                 color = Tokens.TextSecondary,
                 maxLines = 2,
