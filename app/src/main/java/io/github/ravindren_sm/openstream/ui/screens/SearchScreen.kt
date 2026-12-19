@@ -340,7 +340,7 @@ private fun PosterRow(
 
 
 /** Which filter list is open. */
-enum class FilterPicker { TYPE, QUALITY, LANGUAGE, GENRE, CATEGORY, RATING }
+enum class FilterPicker { TYPE, QUALITY, YEAR, AGE, LANGUAGE, GENRE, CATEGORY, RATING }
 
 private fun chipId(kind: FilterPicker) = "search-filter-${kind.name.lowercase()}"
 
@@ -371,6 +371,8 @@ private fun FilterBar(
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.S1)) {
             FilterChip(chipId(FilterPicker.TYPE), if (f.scope == io.github.ravindren_sm.openstream.data.SearchScope.ALL) "Type" else "Type: ${f.scope.label}", f.scope != io.github.ravindren_sm.openstream.data.SearchScope.ALL, memory) { onOpen(FilterPicker.TYPE) }
             FilterChip(chipId(FilterPicker.QUALITY), f.quality?.let { "Quality: $it" } ?: "Quality", f.quality != null, memory) { onOpen(FilterPicker.QUALITY) }
+            FilterChip(chipId(FilterPicker.YEAR), f.yearFrom?.let { "From $it" } ?: "Year", f.yearFrom != null, memory) { onOpen(FilterPicker.YEAR) }
+            FilterChip(chipId(FilterPicker.AGE), f.maxAgeLevel?.let { SearchFilters.ageLabel(it) } ?: "Age", f.maxAgeLevel != null, memory) { onOpen(FilterPicker.AGE) }
             FilterChip(chipId(FilterPicker.LANGUAGE), chipLabel("Language", f.languages.sorted()), f.languages.isNotEmpty(), memory) { onOpen(FilterPicker.LANGUAGE) }
             FilterChip(chipId(FilterPicker.GENRE), chipLabel("Genre", f.genres.sorted()), f.genres.isNotEmpty(), memory) { onOpen(FilterPicker.GENRE) }
             FilterChip(chipId(FilterPicker.CATEGORY), chipLabel("Category", f.categoryIds.mapNotNull { titles[it] }.sorted()), f.categoryIds.isNotEmpty(), memory) { onOpen(FilterPicker.CATEGORY) }
@@ -415,6 +417,18 @@ private fun FilterPickerHost(kind: FilterPicker, state: SearchState, memory: Foc
             memory = memory, returnFocusId = chipId(kind),
             onToggle = { id -> onChange(f.copy(quality = id.takeIf { it != "any" })) }, onClose = onClose,
         )
+        FilterPicker.YEAR -> ChoicePicker(
+            "Year", listOf(Choice("any", "Any year")) + SearchFilters.YEAR_STEPS.map { Choice("$it", "$it and newer") },
+            setOf(f.yearFrom?.toString() ?: "any"), multi = false, note = "Shows titles released in or after the chosen year.",
+            memory = memory, returnFocusId = chipId(kind),
+            onToggle = { id -> onChange(f.copy(yearFrom = id.toIntOrNull())) }, onClose = onClose,
+        )
+        FilterPicker.AGE -> ChoicePicker(
+            "Age rating", listOf(Choice("any", "Any age")) + SearchFilters.AGE_STEPS.map { (lvl, lbl) -> Choice("$lvl", lbl) },
+            setOf(f.maxAgeLevel?.toString() ?: "any"), multi = false, note = "Uses age labels from the portal or online tags.",
+            memory = memory, returnFocusId = chipId(kind),
+            onToggle = { id -> onChange(f.copy(maxAgeLevel = id.toIntOrNull())) }, onClose = onClose,
+        )
         FilterPicker.LANGUAGE -> ChoicePicker(
             "Language", FilterRules.languageOptions(state.categories).map { Choice(it, it) }, f.languages, multi = true,
             note = if (state.categories.isEmpty()) "The portal's categories have not loaded yet." else "Languages are read from category names.",
@@ -434,9 +448,12 @@ private fun FilterPickerHost(kind: FilterPicker, state: SearchState, memory: Foc
             clearLabel = "Any category", onClear = { onChange(f.copy(categoryIds = emptySet())) },
         )
         FilterPicker.RATING -> ChoicePicker(
-            "Minimum rating", listOf(Choice("any", "Any rating")) + SearchFilters.RATING_STEPS.map { Choice("$it", "${"%.0f".format(it)} and above") },
-            setOf(f.minRating?.toString() ?: "any"), multi = false, note = "The portal's own rating: IMDb when it has one, otherwise Kinopoisk. Titles with no rating are left out.",
-            memory = memory, returnFocusId = chipId(kind), onToggle = { id -> onChange(f.copy(minRating = id.toDoubleOrNull())) }, onClose = onClose,
+            "Minimum rating", listOf(Choice("any", "Any rating")) + SearchFilters.RATING_STEPS.map { Choice("$it", "${"%.0f".format(it)} and above") } + Choice("unrated", if (f.includeUnrated) "✓ Include unrated" else "Include unrated"),
+            setOf(f.minRating?.toString() ?: "any"), multi = false, note = "The portal's own rating: IMDb when it has one, otherwise Kinopoisk.",
+            memory = memory, returnFocusId = chipId(kind), onToggle = { id ->
+                if (id == "unrated") onChange(f.copy(includeUnrated = !f.includeUnrated))
+                else onChange(f.copy(minRating = id.toDoubleOrNull()))
+            }, onClose = onClose,
         )
     }
 }

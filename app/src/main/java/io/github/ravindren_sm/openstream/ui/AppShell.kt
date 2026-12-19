@@ -393,7 +393,10 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     fun recordSearch(text: String) { tileScopeForSearch.launch(Dispatchers.IO) { repo.recordSearch(profileId, text) } }
     LaunchedEffect(searchState.query, searchState.submitTick, connected, searchState.filters, effectivePolicy, orderByStats) {
         val q = searchState.query.trim()
-        if (q.length < SearchRanking.MIN_QUERY) { searchState.phase = SearchPhase.Idle; searchState.shown = null; searchState.shownKey = null; return@LaunchedEffect }
+        if (q.length < SearchRanking.MIN_QUERY) {
+            if (!searchState.filters.isActive) { searchState.phase = SearchPhase.Idle; searchState.shown = null; searchState.shownKey = null }
+            return@LaunchedEffect
+        }
         // A dropped connection keeps what is on screen; the search runs again once it is back.
         if (!connected) return@LaunchedEffect
         val submitted = searchState.submitTick > 0 && searchState.submitTick != lastSubmitHandled
@@ -495,6 +498,25 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
     // Saved searches: named searches over the on-device title index (per profile; adult profiles only).
     val savedStore = remember { io.github.ravindren_sm.openstream.data.SavedSearchStore(appContext.getSharedPreferences("saved_searches", android.content.Context.MODE_PRIVATE)) }
     val savedRunner = remember { io.github.ravindren_sm.openstream.data.SavedSearchRunner(db.catalogIndex(), tagEnricher) }
+    LaunchedEffect(searchState.query, searchState.filters, effectivePolicy, indexer.status.titles > 0) {
+        val q = searchState.query.trim()
+        val f = searchState.filters
+        if (q.length < SearchRanking.MIN_QUERY && f.isActive && indexer.status.titles > 0) {
+            val inlineKey = listOf("_inline", f.encode(), effectivePolicy.hashCode()).joinToString("\u0001")
+            if (inlineKey == searchState.shownKey && searchState.phase is SearchPhase.Done) return@LaunchedEffect
+            searchState.phase = SearchPhase.Loading
+            val inlineResults = withContext(Dispatchers.IO) {
+                val base = io.github.ravindren_sm.openstream.data.SavedSearch.fromFilters("_inline", f).copy(yearFrom = f.yearFrom)
+                val res = savedRunner.run(base)
+                val adultIds = (moviesState.categories + showsState.categories).filter { CategoryRules.isAdult(PortalText.decodeEntities(it.title)) }.mapTo(HashSet()) { it.id }
+                val items = res.items.filter { (profile?.showAdultCategories == true || it.categoryId !in adultIds) && effectivePolicy.passes(it) && io.github.ravindren_sm.openstream.data.FilterRules.passes(it, f) }
+                val movies = io.github.ravindren_sm.openstream.data.TitleMerge.group(items.filter { !it.isSeries })
+                val shows = io.github.ravindren_sm.openstream.data.TitleMerge.group(items.filter { it.isSeries })
+                io.github.ravindren_sm.openstream.data.SearchResults(movies = movies, shows = shows, channels = emptyList())
+            }
+            searchState.shown = inlineResults; searchState.shownKey = inlineKey; searchState.phase = SearchPhase.Done(inlineResults)
+        }
+    }
     var savedList by remember(profileId) { mutableStateOf(savedStore.list(profileId)) }
     var savedSelectedId: String? by remember(profileId) { mutableStateOf(null) }
     var savedResults: io.github.ravindren_sm.openstream.ui.screens.SavedResults? by remember { mutableStateOf(null) }

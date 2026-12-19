@@ -19,8 +19,11 @@ data class SearchFilters(
     val englishSubtitles: Boolean = false,
     val scope: SearchScope = SearchScope.ALL,
     val quality: String? = null,
+    val yearFrom: Int? = null,
+    val maxAgeLevel: Int? = null,
+    val includeUnrated: Boolean = false,
 ) {
-    val isActive get() = englishSubtitles || languages.isNotEmpty() || genres.isNotEmpty() || categoryIds.isNotEmpty() || minRating != null || minRottenTomatoes != null || scope != SearchScope.ALL || quality != null
+    val isActive get() = englishSubtitles || languages.isNotEmpty() || genres.isNotEmpty() || categoryIds.isNotEmpty() || minRating != null || minRottenTomatoes != null || scope != SearchScope.ALL || quality != null || yearFrom != null || maxAgeLevel != null || includeUnrated
 
     /** A compact text for saving: `lang=English|Hindi;genre=Comedy;cat=12|14;rating=7.0;rt=75`. Empty parts are left out. */
     fun encode(): String = listOfNotNull(
@@ -32,15 +35,20 @@ data class SearchFilters(
         "subs=1".takeIf { englishSubtitles },
         scope.takeIf { it != SearchScope.ALL }?.let { "scope=${it.name}" },
         quality?.let { "qual=$it" },
+        yearFrom?.let { "year=$it" },
+        maxAgeLevel?.let { "age=$it" },
+        "unrated=1".takeIf { includeUnrated },
     ).joinToString(";")
 
     fun summary(categoryTitle: (String) -> String? = { it }): String = listOfNotNull(
         scope.takeIf { it != SearchScope.ALL }?.label,
         quality,
+        yearFrom?.let { "from $it" },
+        maxAgeLevel?.let { ageLabel(it) },
         languages.takeIf { it.isNotEmpty() }?.sorted()?.joinToString(", "),
         genres.takeIf { it.isNotEmpty() }?.sorted()?.joinToString(", "),
         categoryIds.takeIf { it.isNotEmpty() }?.mapNotNull(categoryTitle)?.joinToString(", "),
-        minRating?.let { "rating ${"%.0f".format(it)}+" },
+        minRating?.let { "rating ${"%.0f".format(it)}+" + if (includeUnrated) " (incl. unrated)" else "" },
         minRottenTomatoes?.let { "RT $it%+" },
         "English subtitles".takeIf { englishSubtitles },
     ).joinToString(" · ")
@@ -55,13 +63,16 @@ data class SearchFilters(
         val RATING_STEPS = listOf(5.0, 6.0, 7.0, 8.0)
         val ROTTEN_STEPS = listOf(60, 75, 90)
         val QUALITY_OPTIONS = listOf("4K", "FHD", "HD")
+        val YEAR_STEPS = listOf(2024, 2020, 2010, 2000)
+        val AGE_STEPS = listOf(0 to "G (all ages)", 10 to "Up to PG", 13 to "Up to PG-13", 17 to "Up to R / 17+")
+        fun ageLabel(level: Int): String = AGE_STEPS.firstOrNull { it.first == level }?.second ?: "Age ≤ $level"
 
         fun decode(text: String?): SearchFilters {
             if (text.isNullOrBlank()) return SearchFilters()
             val parts = text.split(';').mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
             fun set(key: String) = parts[key]?.split('|')?.filter { it.isNotBlank() }?.toSet().orEmpty()
             val scope = SearchScope.entries.firstOrNull { it.name == parts["scope"] } ?: SearchScope.ALL
-            return SearchFilters(set("lang"), set("genre"), set("cat"), parts["rating"]?.toDoubleOrNull(), parts["rt"]?.toIntOrNull(), parts["subs"] == "1", scope, parts["qual"]?.takeIf { it in QUALITY_OPTIONS })
+            return SearchFilters(set("lang"), set("genre"), set("cat"), parts["rating"]?.toDoubleOrNull(), parts["rt"]?.toIntOrNull(), parts["subs"] == "1", scope, parts["qual"]?.takeIf { it in QUALITY_OPTIONS }, parts["year"]?.toIntOrNull(), parts["age"]?.toIntOrNull(), parts["unrated"] == "1")
         }
     }
 }
@@ -111,9 +122,23 @@ object FilterRules {
         if (f.englishSubtitles && !categoryHint && !mentionsEnglishSubtitles(item.name)) return false
         if (f.genres.isNotEmpty()) {
             val text = (item.genres ?: "").lowercase()
-            if (f.genres.none { text.contains(it.lowercase()) }) return false
+            if (f.genres.none { g ->
+                val (a, b) = SavedGenres.spellings(g)
+                text.contains(a.lowercase()) || text.contains(b.lowercase())
+            }) return false
         }
-        f.minRating?.let { min -> if ((item.shownRating?.value ?: return false) < min) return false }
+        f.yearFrom?.let { y ->
+            val itemYear = item.year?.trim()?.take(4)?.toIntOrNull() ?: return false
+            if (itemYear < y) return false
+        }
+        f.maxAgeLevel?.let { maxAge ->
+            val age = item.age?.filter { it.isDigit() }?.toIntOrNull()
+            if (age != null && age > maxAge) return false
+        }
+        f.minRating?.let { min ->
+            val score = item.shownRating?.value
+            if (score == null) { if (!f.includeUnrated) return false } else if (score < min) return false
+        }
         f.minRottenTomatoes?.let { min -> if ((rottenScore(item) ?: return false) < min) return false }
         return true
     }
