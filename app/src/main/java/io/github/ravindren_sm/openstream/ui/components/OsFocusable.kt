@@ -19,6 +19,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
@@ -76,6 +77,6 @@ fun OsFocusable(
             .scale(scale)
             .background(background, shape)
             .border(if (focused) BorderStroke(FocusStyle.RingWidth, Tokens.FocusRing) else BorderStroke(0.dp, Color.Transparent), shape)
-            .clickable(onClick = onSelect),
+            .clickable(role = if (variant == FocusVariant.TAB) Role.Tab else Role.Button, onClick = onSelect),
     ) { content(focused) }
 }

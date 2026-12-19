@@ -629,6 +629,7 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                 },
                 tabs = if (isKids) Route.TABS.filter { it != Route.LIVE_TV && it != Route.TV_GUIDE && it != Route.SPORTS && it != Route.SAVED } else Route.TABS,
             )
+            androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxSize()) {
             if (stack.current.route == Route.HOME) {
                 HomeScreen(
                     continueTiles = continueTiles, recentTiles = recentTiles, portalUrl = portalUrl, memory = memory,
@@ -928,10 +929,11 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
             } else {
                 UnavailableScreen(message = "This screen is not available.")
             }
+            }
+            // Connection state sits in its own strip below the screen content so it never overlaps the bottom row (e.g. Live TV groups).
+            if (stack.current.route !in setOf(Route.SETUP, Route.LIVE_PLAYER, Route.VOD_PLAYER)) SessionStatusLine(session.status)
         }
     }
-    // Connection state: small, bottom left, off the player screens.
-    if (stack.current.route !in setOf(Route.SETUP, Route.LIVE_PLAYER, Route.VOD_PLAYER)) SessionStatusLine(session.status, Modifier.align(androidx.compose.ui.Alignment.BottomStart))
     if (pickerOpen) {
         val onShow = stack.current.route == Route.SHOW_DETAIL
         VersionPicker(

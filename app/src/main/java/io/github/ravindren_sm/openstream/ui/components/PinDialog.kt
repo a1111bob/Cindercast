@@ -69,6 +69,10 @@ fun PinDialog(
         Column(
             Modifier.width(520.dp).background(Tokens.Surface1).padding(Spacing.S3).onPreviewKeyEvent { e ->
                 if (e.type == KeyEventType.KeyDown) {
+                    if (e.key == Key.Backspace || e.key == Key.Delete) {
+                        if (!busy && entry.isNotEmpty()) entry = entry.dropLast(1)
+                        return@onPreviewKeyEvent true
+                    }
                     val digit = when (e.key) {
                         Key.Zero, Key.NumPad0 -> '0'; Key.One, Key.NumPad1 -> '1'; Key.Two, Key.NumPad2 -> '2'; Key.Three, Key.NumPad3 -> '3'
                         Key.Four, Key.NumPad4 -> '4'; Key.Five, Key.NumPad5 -> '5'; Key.Six, Key.NumPad6 -> '6'; Key.Seven, Key.NumPad7 -> '7'

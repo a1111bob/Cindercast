@@ -37,12 +37,8 @@ fun TextEntryDialog(title: String, note: String, label: String, memory: FocusMem
             Text(note, style = Tokens.Body, color = Tokens.TextSecondary)
             OsTextField(id = "entry-field", memory = memory, value = text, onValueChange = { text = it }, label = label, modifier = Modifier.width(840.dp), downId = "entry-save")
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.S3)) {
-                OsFocusable(id = "entry-save", memory = memory, variant = FocusVariant.BUTTON, onSelect = { if (text.isNotBlank()) onSave(text.trim()) }) { _ ->
-                    Text("Save", style = Tokens.BodyLarge, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S3, vertical = Spacing.S1))
-                }
-                OsFocusable(id = "entry-cancel", memory = memory, variant = FocusVariant.BUTTON, onSelect = onCancel) { _ ->
-                    Text("Cancel", style = Tokens.BodyLarge, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S3, vertical = Spacing.S1))
-                }
+                OsButton(id = "entry-save", memory = memory, text = "Save", enabled = text.isNotBlank(), onSelect = { onSave(text.trim()) })
+                OsButton(id = "entry-cancel", memory = memory, text = "Cancel", onSelect = onCancel)
             }
         }
     }

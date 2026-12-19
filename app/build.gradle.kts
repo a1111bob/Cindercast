@@ -38,9 +38,10 @@ android {
         versionCode = 4
         versionName = "0.1.3"
 
-        // The device has no 64-bit ABI, so ship the 32-bit ABI only.
+        // The device has no 64-bit ABI, so ship the 32-bit ABI only. Pass -Pemulator=true for an arm64 emulator build.
         ndk {
             abiFilters += listOf("armeabi-v7a")
+            if (providers.gradleProperty("emulator").isPresent) abiFilters += listOf("arm64-v8a")
         }
     }
 

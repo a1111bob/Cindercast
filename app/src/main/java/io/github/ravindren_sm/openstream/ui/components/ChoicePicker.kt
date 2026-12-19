@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -46,8 +47,11 @@ fun ChoicePicker(
 ) {
     val clearId = "\u0000any"
     val rows = listOf(Choice("", "Done")) + listOfNotNull(clearLabel?.let { Choice(clearId, it) }) + options
-    fun close() { onClose(); returnFocusId?.let { memory.tryFocus(it) } }
-    LaunchedEffect(Unit) { androidx.compose.runtime.withFrameNanos { }; memory.tryFocus(choiceId(0)) }
+    fun close() {
+        returnFocusId?.let { memory.tryFocus(it) }
+        onClose()
+    }
+    LaunchedEffect(Unit) { withFrameNanos { }; memory.tryFocus(choiceId(0)) }
     BackHandler { close() }
     Box(Modifier.fillMaxSize().trapFocus().background(Tokens.BgCanvas.copy(alpha = 0.9f)), contentAlignment = Alignment.Center) {
         Column(
