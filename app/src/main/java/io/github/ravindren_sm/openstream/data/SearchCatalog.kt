@@ -77,13 +77,20 @@ object SearchRanking {
         return found.distinctBy { it.id }.sortedBy { if (normalize(it.name).startsWith(q)) 0 else 1 }.take(MAX_CHANNELS)
     }
 
+    /** Pre-normalized channel entry so repeated searches avoid decoding entities and running regexes across ~5,000 channels. */
+    class NormalizedChannel(val channel: LiveChannel, val normalizedName: String, val numberInt: Int?)
+
     /** Channels whose name contains the query, or whose number equals it, name matches starting-with first; at most [MAX_CHANNELS]. */
-    fun matchChannels(all: List<LiveChannel>, query: String): List<LiveChannel> {
+    fun matchChannels(all: List<LiveChannel>, query: String): List<LiveChannel> =
+        matchNormalizedChannels(all.map { NormalizedChannel(it, normalize(it.name), it.number.trim().toIntOrNull()) }, query)
+
+    fun matchNormalizedChannels(all: List<NormalizedChannel>, query: String): List<LiveChannel> {
         val q = normalize(query)
         if (q.length < MIN_QUERY && q.toIntOrNull() == null) return emptyList()
-        val byNumber = q.toIntOrNull()?.let { n -> all.filter { it.number.trim().toIntOrNull() == n } }.orEmpty()
-        val byName = all.filter { normalize(it.name).contains(q) }
-            .sortedBy { if (normalize(it.name).startsWith(q)) 0 else 1 }      // stable: keeps the portal's order inside each group
+        val byNumber = q.toIntOrNull()?.let { n -> all.filter { it.numberInt == n }.map { it.channel } }.orEmpty()
+        val byName = all.filter { it.normalizedName.contains(q) }
+            .sortedBy { if (it.normalizedName.startsWith(q)) 0 else 1 }      // stable: keeps the portal's order inside each group
+            .map { it.channel }
         return (byNumber + byName).distinctBy { it.id }.take(MAX_CHANNELS)
     }
 }
@@ -100,6 +107,7 @@ object SearchHooks {
  */
 class SearchCatalog(private val session: PortalSession, private val maxPages: Int = 3) {
     @Volatile private var channelCache: List<LiveChannel>? = null
+    @Volatile private var normalizedChannelCache: List<SearchRanking.NormalizedChannel>? = null
     /** Set once the portal has shown it ignores `search` on the channel list, so later searches skip that request. */
     @Volatile private var serverChannelSearchIgnored = false
 
@@ -211,9 +219,9 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
             serverChannelSearchIgnored = true
             SearchHooks.event("channels path=server-ignored total=${p1.totalItems}")
         } else if (!serverChannelSearchIgnored) SearchHooks.event("channels path=server-failed")
-        val all = allChannels()
+        val all = allNormalizedChannels()
         SearchHooks.event("channels path=client all=${all?.size ?: -1}")
-        return if (all == null) emptyList<LiveChannel>() to true else SearchRanking.matchChannels(all, q) to false
+        return if (all == null) emptyList<LiveChannel>() to true else SearchRanking.matchNormalizedChannels(all, q) to false
     }
 
 
@@ -232,7 +240,16 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
         var parsed: List<LiveChannel>? = null
         val result = session.withSession { m -> m.call { c -> val (r, l) = c.allChannels(); parsed = l; r } } ?: return null
         SearchHooks.event("all channels: " + result.summary.joinToString("; "))   // a count or a short reason, never content
-        return parsed?.takeIf { result.ok }?.also { channelCache = it }
+        return parsed?.takeIf { result.ok }?.also { list ->
+            channelCache = list
+            normalizedChannelCache = list.map { SearchRanking.NormalizedChannel(it, SearchRanking.normalize(it.name), it.number.trim().toIntOrNull()) }
+        }
+    }
+
+    private fun allNormalizedChannels(): List<SearchRanking.NormalizedChannel>? {
+        normalizedChannelCache?.let { return it }
+        allChannels()
+        return normalizedChannelCache
     }
 
     companion object {
