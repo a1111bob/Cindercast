@@ -1,94 +1,115 @@
-# Cindercast
+<p align="center">
+  <img src="branding/cindercast-banner-1280x720.png" alt="Cindercast banner" width="720" />
+</p>
 
-[![CI](https://github.com/ravindren-sm/Cindercast/actions/workflows/ci.yml/badge.svg)](https://github.com/ravindren-sm/Cindercast/actions/workflows/ci.yml)
+<h1 align="center">Cindercast</h1>
 
-A free, open-source IPTV player for **Amazon Fire TV** (and other Android TV devices) that connects to your own
-**Stalker / Ministra (MAG) portal** subscription. It covers live TV and on-demand movies and shows, built for the remote:
-D-pad navigation, reliable focus, and fast paging through very large catalogs.
+<p align="center">
+  A clean, D-pad-first Stalker / Ministra IPTV client built for Fire TV and Android TV.
+</p>
 
-Cindercast bundles **no channels, no content and no provider**. You bring the portal address and the registered MAC
-address from your own subscription. There are no accounts, analytics or ads (see [docs/PRIVACY.md](docs/PRIVACY.md)).
+<p align="center">
+  <a href="https://github.com/ravindren-sm/Cindercast/actions/workflows/ci.yml">
+    <img src="https://github.com/ravindren-sm/Cindercast/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  </a>
+  <img src="https://img.shields.io/badge/version-0.1.3-orange" alt="Version 0.1.3" />
+  <img src="https://img.shields.io/badge/platform-Fire%20TV%20%7C%20Android%20TV-blue" alt="Platform: Fire TV | Android TV" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT" />
+  </a>
+</p>
 
-> Status: in active development (version 0.1.3) and tested daily on a Fire TV Stick 4K Plus. There is no published
-> release yet; build it from source (below). The release plan is in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
+---
 
-## What it does
+## Screenshots
 
-- **Live TV**: channel groups, channels with what's on now and next, channel up/down and number entry, audio and subtitle
-  choice, Back returns to the channel you were watching.
-- **TV Guide**: now and next for a group or for your favourites.
-- **Sports**: the sports groups and on-demand sports categories in one place, plus a games finder for NFL, college
-  football, soccer, cricket and Formula 1 that reads the guide in the background and keeps the results between launches,
-  with a muted live preview beside channel lists.
-- **Movies and Shows**: categories, poster grids, detail pages, seasons and episodes, several versions of one episode
-  (language, quality), ratings.
-- **Search** across channels, movies and shows, with filters (language, genre, category, rating) and saved defaults.
-- **Saved searches**: name a combination of genres, languages, rating and year once and open it from the Saved tab, with
-  no typing.
-- **Continue watching**, resume where you stopped, the next episode offered at the end.
-- **Favourites** for channels, movies and shows; pinned categories on Home.
-- **Profiles**, including Kids profiles with a PIN for Settings.
-- **Secure window**: the app's screen is hidden from screenshots and screen recording.
+| Home | Live TV |
+| :---: | :---: |
+| ![Home](docs/screenshots/home.png) | ![Live TV](docs/screenshots/live-tv.png) |
 
-What is built and what is still missing, screen by screen: [docs/FEATURE_COVERAGE.md](docs/FEATURE_COVERAGE.md).
+| Movie Detail | Search & Filters |
+| :---: | :---: |
+| ![Movie Detail](docs/screenshots/movie-detail.png) | ![Search & Filters](docs/screenshots/search.png) |
 
-## Build
+| Settings |
+| :---: |
+| ![Settings](docs/screenshots/settings.png) |
 
-Requirements: macOS, Linux or Windows with **Android Studio** (its bundled JDK is fine) and the Android SDK.
-The Gradle wrapper pins Gradle 9.5.0.
+---
+
+## Features
+
+- **Live TV**: Channel list with categories, favorites, instant zapping, and quick switching inside the player.
+- **TV Guide (EPG)**: Current and upcoming program schedules with live progress bars.
+- **Sports**: Dedicated hub for live and upcoming sports streams.
+- **Movies & Shows**: On-demand catalogs with poster grids, episode pickers, and detail views.
+- **Search & Filters**: Unified search across Live TV, Movies, and Shows with source grouping, EPG matching, and category/quality filters.
+- **Profiles & PIN Lock**: Multi-profile support with optional PIN protection for adult or restricted categories.
+- **Auto-Update Notifications**: Checks GitHub Releases for new versions and surfaces update status in Settings.
+- **10-Foot TV UX**: Designed from the ground up for Fire TV / Android TV D-pad navigation with clear focus rings and smooth transitions.
+
+---
+
+## Install on Fire TV / Android TV
+
+### Option 1: Downloader app (easiest)
+
+1. Install **Downloader** from the Amazon Appstore or Google Play.
+2. Enable **Apps from Unknown Sources** for Downloader in your device settings.
+3. Open Downloader and enter the latest APK URL from [GitHub Releases](https://github.com/ravindren-sm/Cindercast/releases).
+4. Follow the prompt to install Cindercast.
+
+### Option 2: ADB
 
 ```bash
-export ANDROID_HOME=~/Library/Android/sdk            # where your Android SDK lives
-export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"   # Android Studio's JDK (macOS path)
+adb connect <device-ip>:5555
+adb install -r app-release.apk
+```
+
+See [docs/INSTALL_ON_FIRE_TV.md](docs/INSTALL_ON_FIRE_TV.md) for detailed setup and troubleshooting steps.
+
+---
+
+## Build from Source
+
+Requires Android SDK 35 and JDK 17+.
+
+```bash
+# Run unit tests and build the debug APK
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+For testing on an Android TV emulator against a local portal (such as `scripts/fake_portal.py`), pass `-Pemulator=true`:
 
-## Install on a Fire TV
+```bash
+./gradlew :app:assembleDebug -Pemulator=true
+```
 
-1. On the Fire TV: Settings > My Fire TV > Developer options: turn on **ADB debugging** (and allow apps from unknown
-   sources if asked).
-2. From your computer, on the same network:
+---
 
-   ```bash
-   adb connect <FIRETV_IP>:5555
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
-   ```
+## Privacy & Security
 
-3. Open **Cindercast** from Your Apps & Channels. On first launch, enter your portal address and the MAC address
-   registered with your provider. They are stored on the device only, encrypted with a key from the Android Keystore.
+- **Zero telemetry**: Cindercast does not collect analytics, crash reports, or usage data.
+- **Encrypted credentials**: Portal URLs, MAC addresses, and tokens are stored encrypted at rest using AES-256-GCM backed by the Android Keystore.
+- **Screen protection**: `FLAG_SECURE` is enabled on sensitive screens.
 
-Most providers allow **one connection per MAC address**: close any other app using the same subscription first.
+Read more in [docs/PRIVACY.md](docs/PRIVACY.md).
 
-**Just want to install the app?** Use the ready-made APK and the step-by-step guide in
-[docs/INSTALL_ON_FIRE_TV.md](docs/INSTALL_ON_FIRE_TV.md) (Downloader or ADB). **Want to help?** See [CONTRIBUTING.md](CONTRIBUTING.md).
+---
 
-## Testing on the device
+## Project Layout
 
-The app is tested on a real Fire TV by driving the remote over ADB and reading where focus lands after every key
-(`.claude/skills/firetv-drive/scripts/ftv.py`), with timings taken from the debug build's redacted log. The full guide,
-with the gotchas learned along the way (screensaver, launch timing, why Select is never chained after moves, zsh quirks,
-reading the players): [docs/TESTING_ON_FIRE_TV.md](docs/TESTING_ON_FIRE_TV.md). Test plan and run logs:
-[docs/UX_TEST_PLAN.md](docs/UX_TEST_PLAN.md), [docs/ux-runs/](docs/ux-runs/).
+- `app/` — Kotlin + Jetpack Compose for TV application, Media3/ExoPlayer playback, Room cache, and Stalker/Ministra API client.
+- `branding/` — App icon and banner assets.
+- `docs/` — Installation guide, privacy policy, and screenshots.
+- `scripts/` — Local test portal (`fake_portal.py`) and secret-scanning utilities.
 
-## Project layout
+---
 
-| Path | What it is |
-|---|---|
-| `app/` | The Android TV app (Kotlin, Jetpack Compose for TV, Media3 ExoPlayer, Room). |
-| `provider/` | The Stalker/Ministra protocol client as a plain Kotlin library, tested without Android. |
-| `probe/` | A command-line probe used to check a portal's behaviour step by step during development. |
-| `scripts/` | Development helpers: a fake portal for offline testing, a secret scan run before every commit, build scripts. |
-| `docs/` | Plans, protocol notes, UX test plan and run logs, privacy and release notes. |
-| `prototype/` | The original web prototype of the interface (React), kept for reference; the app's design came from it. |
+## Clean Room
 
-## Clean room
-
-The protocol client was written from public protocol behaviour and open-source clients used for reference only
-(for example Kodi's `pvr.stalker`); no proprietary app was decompiled or inspected and no code was copied.
-Third-party libraries and their licences: [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
+Cindercast is an independent, clean-room implementation written from scratch in Kotlin.
 
 ## Licence
 
-[MIT](LICENSE).
+[MIT](LICENSE)
