@@ -1,5 +1,6 @@
 package io.github.ravindren_sm.openstream.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import io.github.ravindren_sm.openstream.data.IndexStatus
@@ -93,6 +95,11 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
     var confirming: Row_? by remember { mutableStateOf(null) }
     var ratingPicker by remember { mutableStateOf(false) }
     var confirmingId: String? by remember { mutableStateOf(null) }
+    var inDetailPane by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = inDetailPane && !ratingPicker && confirming == null) {
+        memory.tryFocus(settingRailFocusId(selectedSection))
+    }
     val indexValue = when {
         model.index.complete && model.index.enabled -> "Ready · %,d titles".format(model.index.titles)
         model.index.enabled -> "Building ${model.index.percent}%% · %,d titles".format(model.index.titles)
@@ -165,7 +172,9 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
             horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
         ) {
             Column(
-                Modifier.width(400.dp).fillMaxHeight().enterAt(memory) { settingRailFocusId(selectedSection) },
+                Modifier.width(400.dp).fillMaxHeight()
+                    .onFocusChanged { if (it.hasFocus) inDetailPane = false }
+                    .enterAt(memory) { settingRailFocusId(selectedSection) },
                 verticalArrangement = Arrangement.spacedBy(Spacing.S1),
             ) {
                 sections.forEachIndexed { i, (heading, _) ->
@@ -183,8 +192,8 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
             }
             Column(
                 Modifier.weight(1f).fillMaxHeight()
+                    .onFocusChanged { if (it.hasFocus) inDetailPane = true }
                     .enterAt(memory) { settingFocusId(0) }
-                    .keepHorizontalFocus()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(Spacing.S1),
             ) {
