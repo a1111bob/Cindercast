@@ -316,9 +316,15 @@ private fun PosterRow(
                     Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
                         Poster(PosterUrl.resolve(v.posterUri, portalUrl), Modifier.fillMaxSize(), targetWidthPx = 300)
                         if (g.versions.any(isFavorite)) Text(HEART, style = Tokens.BodyLarge, color = Tokens.StatusError, modifier = Modifier.align(Alignment.TopStart).padding(Spacing.S1))
-                        // Merged entries: say how many versions there are.
-                        if (g.count > 1) Text("${g.count} versions", style = Tokens.Body, color = Tokens.TextPrimary,
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(Spacing.S1).background(Tokens.BgCanvas.copy(alpha = 0.85f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).padding(horizontal = Spacing.S1, vertical = 2.dp))
+                        // Merged entries: say how many versions there are and highlight quality/language differences.
+                        if (g.count > 1) {
+                            val tags = g.versions.mapNotNull { ver ->
+                                Regex("(?i)\\b(4K|UHD|FHD|1080p|HD|720p|Hindi|English|Tamil|Telugu|Subbed)\\b").find(ver.name)?.value?.uppercase()
+                            }.distinct().take(2).joinToString(" · ")
+                            val label = if (tags.isNotEmpty()) "${g.count} versions · $tags" else "${g.count} versions"
+                            Text(label, style = Tokens.Body, color = Tokens.TextPrimary, maxLines = 1,
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(Spacing.S1).background(Tokens.BgCanvas.copy(alpha = 0.85f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).padding(horizontal = Spacing.S1, vertical = 2.dp))
+                        }
                     }
                     Text(PortalText.decodeEntities(v.name), style = Tokens.Body, color = Tokens.TextPrimary, maxLines = 1, modifier = Modifier.padding(Spacing.S1))
                     // Say why a title whose name lacks the text was found (for example a cast member's name).
@@ -334,7 +340,7 @@ private fun PosterRow(
 
 
 /** Which filter list is open. */
-enum class FilterPicker { LANGUAGE, GENRE, CATEGORY, RATING }
+enum class FilterPicker { TYPE, QUALITY, LANGUAGE, GENRE, CATEGORY, RATING }
 
 private fun chipId(kind: FilterPicker) = "search-filter-${kind.name.lowercase()}"
 
@@ -363,6 +369,8 @@ private fun FilterBar(
     }
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.S1)) {
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.S1)) {
+            FilterChip(chipId(FilterPicker.TYPE), if (f.scope == io.github.ravindren_sm.openstream.data.SearchScope.ALL) "Type" else "Type: ${f.scope.label}", f.scope != io.github.ravindren_sm.openstream.data.SearchScope.ALL, memory) { onOpen(FilterPicker.TYPE) }
+            FilterChip(chipId(FilterPicker.QUALITY), f.quality?.let { "Quality: $it" } ?: "Quality", f.quality != null, memory) { onOpen(FilterPicker.QUALITY) }
             FilterChip(chipId(FilterPicker.LANGUAGE), chipLabel("Language", f.languages.sorted()), f.languages.isNotEmpty(), memory) { onOpen(FilterPicker.LANGUAGE) }
             FilterChip(chipId(FilterPicker.GENRE), chipLabel("Genre", f.genres.sorted()), f.genres.isNotEmpty(), memory) { onOpen(FilterPicker.GENRE) }
             FilterChip(chipId(FilterPicker.CATEGORY), chipLabel("Category", f.categoryIds.mapNotNull { titles[it] }.sorted()), f.categoryIds.isNotEmpty(), memory) { onOpen(FilterPicker.CATEGORY) }
@@ -395,6 +403,18 @@ private fun FilterChip(id: String, label: String, active: Boolean, memory: Focus
 private fun FilterPickerHost(kind: FilterPicker, state: SearchState, memory: FocusMemory, onChange: (SearchFilters) -> Unit, onClose: () -> Unit) {
     val f = state.filters
     when (kind) {
+        FilterPicker.TYPE -> ChoicePicker(
+            "Type", io.github.ravindren_sm.openstream.data.SearchScope.entries.map { Choice(it.name, it.label) },
+            setOf(f.scope.name), multi = false, note = "Limit results to movies, shows, live channels, or everything.",
+            memory = memory, returnFocusId = chipId(kind),
+            onToggle = { id -> onChange(f.copy(scope = io.github.ravindren_sm.openstream.data.SearchScope.valueOf(id))) }, onClose = onClose,
+        )
+        FilterPicker.QUALITY -> ChoicePicker(
+            "Quality", listOf(Choice("any", "Any quality")) + SearchFilters.QUALITY_OPTIONS.map { Choice(it, it) },
+            setOf(f.quality ?: "any"), multi = false, note = "Matches quality markers in channel and title names.",
+            memory = memory, returnFocusId = chipId(kind),
+            onToggle = { id -> onChange(f.copy(quality = id.takeIf { it != "any" })) }, onClose = onClose,
+        )
         FilterPicker.LANGUAGE -> ChoicePicker(
             "Language", FilterRules.languageOptions(state.categories).map { Choice(it, it) }, f.languages, multi = true,
             note = if (state.categories.isEmpty()) "The portal's categories have not loaded yet." else "Languages are read from category names.",

@@ -192,35 +192,55 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
             return true
         }
 
-        if (plan.ids == null) {
-            when (read("*", maxPages)) { null -> return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED); false -> return CatalogResult.Failed(NO_RESULTS); true -> Unit }
-        } else {
-            // One global search, narrowed by category here.
-            when (read("*", GLOBAL_PAGES)) { null -> return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED); false -> return CatalogResult.Failed(NO_RESULTS); true -> Unit }
-            val carriesCategory = titles.isNotEmpty() && titles.all { it.categoryId != null }
-            if (carriesCategory || titles.isEmpty()) {
-                titles.retainAll { it.categoryId in plan.allIds }
-                titles.forEach { if (it.categoryId in subsCategories) hinted += it.id }
-                if (truncated) note = "The portal found more matches than were read; type more of the name to narrow it."
-                SearchHooks.event("filtered globally categories=${plan.allIds.size}")
+        if (filters.scope != SearchScope.LIVE) {
+            if (plan.ids == null) {
+                when (read("*", maxPages)) { null -> return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED); false -> return CatalogResult.Failed(NO_RESULTS); true -> Unit }
             } else {
-                // This portal does not say which category a title is in: ask the matching categories one at a time.
-                titles.clear()
-                for (category in plan.ids) {
-                    val mentionsSubs = category in subsCategories
-                    if (read(category, 2) { if (mentionsSubs) hinted += it.id } == null) return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED)
+                // One global search, narrowed by category here.
+                when (read("*", GLOBAL_PAGES)) { null -> return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED); false -> return CatalogResult.Failed(NO_RESULTS); true -> Unit }
+                val carriesCategory = titles.isNotEmpty() && titles.all { it.categoryId != null }
+                if (carriesCategory || titles.isEmpty()) {
+                    titles.retainAll { it.categoryId in plan.allIds }
+                    titles.forEach { if (it.categoryId in subsCategories) hinted += it.id }
+                    if (truncated) note = "The portal found more matches than were read; type more of the name to narrow it."
+                    SearchHooks.event("filtered globally categories=${plan.allIds.size}")
+                } else {
+                    // This portal does not say which category a title is in: ask the matching categories one at a time.
+                    titles.clear()
+                    for (category in plan.ids) {
+                        val mentionsSubs = category in subsCategories
+                        if (read(category, 2) { if (mentionsSubs) hinted += it.id } == null) return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED)
+                    }
+                    if (plan.capped) note = "Searched the first ${plan.ids.size} of ${plan.matching} matching categories."
                 }
-                if (plan.capped) note = "Searched the first ${plan.ids.size} of ${plan.matching} matching categories."
             }
+        }
+        fun matchesQuality(name: String, q: String?): Boolean = when (q) {
+            null -> true
+            "4K" -> Regex("(?i)\\b(4K|UHD|2160[pi]?)\\b").containsMatchIn(name)
+            "FHD" -> Regex("(?i)\\b(FHD|FULL\\s?HD|1080[pi]?)\\b").containsMatchIn(name)
+            "HD" -> Regex("(?i)\\b(HD|720p?)\\b").containsMatchIn(name)
+            else -> true
         }
         // The profile's rating floor applies unless the viewer chose a rating filter for this search.
         val enriched = enrich(titles).filter { SearchRanking.explains(it, q) }
-        val kept = enriched.filter { FilterRules.passes(it, filters, categoryHint = it.id in hinted) && policy.passesAudience(it) && (filters.minRating != null || policy.passes(it)) }
+        val kept = enriched.filter {
+            FilterRules.passes(it, filters, categoryHint = it.id in hinted) &&
+                policy.passesAudience(it) &&
+                (filters.minRating != null || policy.passes(it)) &&
+                matchesQuality(it.name, filters.quality)
+        }
         val ranked = SearchRanking.rank(kept, q, personal)
-        val (channels, failed) = if (filters.isActive || policy.isKids) emptyList<LiveChannel>() to false else findChannels(q)
-        val programs = if (filters.isActive || policy.isKids) emptyList() else cachedPrograms(q)
-        val movies = TitleMerge.group(ranked.filter { !it.isSeries })
-        val shows = TitleMerge.group(ranked.filter { it.isSeries })
+        val vodOnlyFilters = filters.genres.isNotEmpty() || filters.categoryIds.isNotEmpty() || filters.minRating != null || filters.minRottenTomatoes != null || filters.englishSubtitles
+        val allowLive = !policy.isKids && (filters.scope == SearchScope.ALL || filters.scope == SearchScope.LIVE) && !vodOnlyFilters
+        val (rawChannels, failed) = if (allowLive) findChannels(q) else emptyList<LiveChannel>() to false
+        val channels = rawChannels.filter { ch ->
+            matchesQuality(ch.name, filters.quality) &&
+                (filters.languages.isEmpty() || FilterRules.languagesIn(ch.name).any { it in filters.languages })
+        }
+        val programs = if (allowLive) cachedPrograms(q) else emptyList()
+        val movies = if (filters.scope == SearchScope.ALL || filters.scope == SearchScope.MOVIES) TitleMerge.group(ranked.filter { !it.isSeries }) else emptyList()
+        val shows = if (filters.scope == SearchScope.ALL || filters.scope == SearchScope.SHOWS) TitleMerge.group(ranked.filter { it.isSeries }) else emptyList()
         SearchHooks.event("titles=${titles.size} kept=${kept.size} movies=${movies.size} shows=${shows.size} channels=${channels.size} programs=${programs.size} channelsFailed=$failed")
         return CatalogResult.Ok(SearchResults(movies = movies, shows = shows, channels = channels, channelsFailed = failed, note = note, programs = programs))
     }

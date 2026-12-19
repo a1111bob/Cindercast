@@ -2,10 +2,11 @@ package io.github.ravindren_sm.openstream.data
 
 import io.github.ravindren_sm.openstream.provider.VodItem
 
+enum class SearchScope(val label: String) { ALL("All"), MOVIES("Movies"), SHOWS("Shows"), LIVE("Live") }
+
 /**
- * What the viewer narrows a search to. All parts apply together (language AND genre AND category AND rating); within one
- * part, several choices mean "any of them". They apply to movies and shows; channels have none of these properties, so a
- * search with any filter on shows no channels. [minRottenTomatoes] is kept for when a ratings source is configured.
+ * What the viewer narrows a search to. All parts apply together (language AND genre AND category AND rating AND quality);
+ * within one part, several choices mean "any of them". [minRottenTomatoes] is kept for when a ratings source is configured.
  */
 data class SearchFilters(
     val languages: Set<String> = emptySet(),
@@ -16,8 +17,10 @@ data class SearchFilters(
     val minRottenTomatoes: Int? = null,
     /** Keep only titles whose name or category says they have English subtitles (the portal's lists carry no subtitle field). */
     val englishSubtitles: Boolean = false,
+    val scope: SearchScope = SearchScope.ALL,
+    val quality: String? = null,
 ) {
-    val isActive get() = englishSubtitles || languages.isNotEmpty() || genres.isNotEmpty() || categoryIds.isNotEmpty() || minRating != null || minRottenTomatoes != null
+    val isActive get() = englishSubtitles || languages.isNotEmpty() || genres.isNotEmpty() || categoryIds.isNotEmpty() || minRating != null || minRottenTomatoes != null || scope != SearchScope.ALL || quality != null
 
     /** A compact text for saving: `lang=English|Hindi;genre=Comedy;cat=12|14;rating=7.0;rt=75`. Empty parts are left out. */
     fun encode(): String = listOfNotNull(
@@ -27,9 +30,13 @@ data class SearchFilters(
         minRating?.let { "rating=$it" },
         minRottenTomatoes?.let { "rt=$it" },
         "subs=1".takeIf { englishSubtitles },
+        scope.takeIf { it != SearchScope.ALL }?.let { "scope=${it.name}" },
+        quality?.let { "qual=$it" },
     ).joinToString(";")
 
     fun summary(categoryTitle: (String) -> String? = { it }): String = listOfNotNull(
+        scope.takeIf { it != SearchScope.ALL }?.label,
+        quality,
         languages.takeIf { it.isNotEmpty() }?.sorted()?.joinToString(", "),
         genres.takeIf { it.isNotEmpty() }?.sorted()?.joinToString(", "),
         categoryIds.takeIf { it.isNotEmpty() }?.mapNotNull(categoryTitle)?.joinToString(", "),
@@ -47,12 +54,14 @@ data class SearchFilters(
         val GENRES = listOf("Comedy", "Drama", "Action", "Animation", "Family", "Documentary", "Thriller", "Horror", "Romance", "Sci-Fi", "Crime", "Adventure", "Fantasy", "Mystery").sortedBy { it.lowercase() }
         val RATING_STEPS = listOf(5.0, 6.0, 7.0, 8.0)
         val ROTTEN_STEPS = listOf(60, 75, 90)
+        val QUALITY_OPTIONS = listOf("4K", "FHD", "HD")
 
         fun decode(text: String?): SearchFilters {
             if (text.isNullOrBlank()) return SearchFilters()
             val parts = text.split(';').mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
             fun set(key: String) = parts[key]?.split('|')?.filter { it.isNotBlank() }?.toSet().orEmpty()
-            return SearchFilters(set("lang"), set("genre"), set("cat"), parts["rating"]?.toDoubleOrNull(), parts["rt"]?.toIntOrNull(), parts["subs"] == "1")
+            val scope = SearchScope.entries.firstOrNull { it.name == parts["scope"] } ?: SearchScope.ALL
+            return SearchFilters(set("lang"), set("genre"), set("cat"), parts["rating"]?.toDoubleOrNull(), parts["rt"]?.toIntOrNull(), parts["subs"] == "1", scope, parts["qual"]?.takeIf { it in QUALITY_OPTIONS })
         }
     }
 }
