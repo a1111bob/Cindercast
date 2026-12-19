@@ -1,6 +1,11 @@
 package io.github.ravindren_sm.openstream.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import io.github.ravindren_sm.openstream.ui.focus.trapFocus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +20,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,9 +60,14 @@ fun ChoicePicker(
         returnFocusId?.let { memory.tryFocus(it) }
         onClose()
     }
-    LaunchedEffect(Unit) { withFrameNanos { }; memory.tryFocus(choiceId(0)) }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true; withFrameNanos { }; memory.tryFocus(choiceId(0)) }
     BackHandler { close() }
     Box(Modifier.fillMaxSize().trapFocus().background(Tokens.BgCanvas.copy(alpha = 0.9f)), contentAlignment = Alignment.Center) {
+        AnimatedVisibility(
+            visible = shown,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))),
+        ) {
         Column(
             Modifier.width(760.dp).background(Tokens.Surface1).padding(Spacing.S3).onPreviewKeyEvent { e ->
                 if (e.key == Key.DirectionLeft || e.key == Key.DirectionRight) true else false
@@ -79,6 +93,7 @@ fun ChoicePicker(
                     }
                 }
             }
+        }
         }
     }
 }

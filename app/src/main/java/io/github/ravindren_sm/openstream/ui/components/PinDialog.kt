@@ -1,6 +1,11 @@
 package io.github.ravindren_sm.openstream.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import io.github.ravindren_sm.openstream.ui.focus.trapFocus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -50,7 +55,8 @@ fun PinDialog(
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { withFrameNanos { }; memory.tryFocus(pinKeyId("5")) }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true; withFrameNanos { }; memory.tryFocus(pinKeyId("5")) }
     BackHandler { onCancel() }
 
     fun submit(pin: String) {
@@ -66,6 +72,10 @@ fun PinDialog(
     fun add(d: Char) { if (busy || entry.length >= 4) return; entry += d; if (entry.length == 4) submit(entry) }
 
     Box(Modifier.fillMaxSize().trapFocus().background(Tokens.BgCanvas.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
+        AnimatedVisibility(
+            visible = shown,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))),
+        ) {
         Column(
             Modifier.width(520.dp).background(Tokens.Surface1).padding(Spacing.S3).onPreviewKeyEvent { e ->
                 if (e.type == KeyEventType.KeyDown) {
@@ -96,6 +106,7 @@ fun PinDialog(
                 PadKey("0", memory) { add('0') }
                 PadKey("Cancel", memory) { onCancel() }
             }
+        }
         }
     }
 }

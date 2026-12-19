@@ -1,6 +1,13 @@
 package io.github.ravindren_sm.openstream.ui.screens
 
 import android.view.ViewGroup
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -365,13 +372,27 @@ fun VodPlayerScreen(
             },
         )
 
-        if (overlayVisible && target != null && (playbackState is VodPlaybackState.Playing || playbackState is VodPlaybackState.Recovering || playbackState is VodPlaybackState.Ended)) {
-            Text(
-                PortalText.decodeEntities(target.title), style = Tokens.TitleMedium, color = Tokens.TextPrimary, maxLines = 1,
-                modifier = Modifier.align(Alignment.TopStart).padding(Spacing.SafeHorizontal, Spacing.SafeVertical)
-                    .background(Tokens.BgCanvas.copy(alpha = 0.7f)).padding(Spacing.S2),
-            )
-            ProgressBar(position, duration, Modifier.align(Alignment.BottomCenter))
+        val showOsd = overlayVisible && target != null && (playbackState is VodPlaybackState.Playing || playbackState is VodPlaybackState.Recovering || playbackState is VodPlaybackState.Ended)
+        AnimatedVisibility(
+            visible = showOsd,
+            modifier = Modifier.align(Alignment.TopStart).padding(Spacing.SafeHorizontal, Spacing.SafeVertical),
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(160)),
+        ) {
+            target?.let { t ->
+                Text(
+                    PortalText.decodeEntities(t.title), style = Tokens.TitleMedium, color = Tokens.TextPrimary, maxLines = 1,
+                    modifier = Modifier.background(Tokens.BgCanvas.copy(alpha = 0.7f)).padding(Spacing.S2),
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = showOsd,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn(tween(160)) + slideInVertically(tween(160, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))) { it / 6 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))) { it / 6 },
+        ) {
+            ProgressBar(position, duration)
         }
 
         if (readyNext != null && isUpNextVisible(playbackState, upNextState, duration, position)) {

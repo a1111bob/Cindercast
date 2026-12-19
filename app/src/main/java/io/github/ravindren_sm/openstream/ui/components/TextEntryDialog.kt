@@ -1,6 +1,11 @@
 package io.github.ravindren_sm.openstream.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import io.github.ravindren_sm.openstream.ui.focus.trapFocus
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,9 +34,14 @@ import io.github.ravindren_sm.openstream.ui.theme.Tokens
 @Composable
 fun TextEntryDialog(title: String, note: String, label: String, memory: FocusMemory, onSave: (String) -> Unit, onCancel: () -> Unit) {
     var text by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { withFrameNanos { }; memory.tryFocus("entry-field") }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true; withFrameNanos { }; memory.tryFocus("entry-field") }
     BackHandler { onCancel() }
     Box(Modifier.fillMaxSize().trapFocus().background(Tokens.BgCanvas.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
+        AnimatedVisibility(
+            visible = shown,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(180, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))),
+        ) {
         Column(Modifier.width(900.dp).background(Tokens.Surface1).padding(Spacing.S3), verticalArrangement = Arrangement.spacedBy(Spacing.S2)) {
             Text(title, style = Tokens.TitleMedium, color = Tokens.TextPrimary)
             Text(note, style = Tokens.Body, color = Tokens.TextSecondary)
@@ -40,6 +50,7 @@ fun TextEntryDialog(title: String, note: String, label: String, memory: FocusMem
                 OsButton(id = "entry-save", memory = memory, text = "Save", enabled = text.isNotBlank(), onSelect = { onSave(text.trim()) })
                 OsButton(id = "entry-cancel", memory = memory, text = "Cancel", onSelect = onCancel)
             }
+        }
         }
     }
 }

@@ -397,7 +397,15 @@ private fun TitleGrid(state: VodBrowseState, portalUrl: String, memory: FocusMem
     }
     Box(Modifier.fillMaxSize()) {
         when {
-            paged.items.isEmpty() && paged.error == null && !paged.exhausted -> Message("Loading titles…")
+            paged.items.isEmpty() && paged.error == null && !paged.exhausted -> Column(verticalArrangement = Arrangement.spacedBy(Spacing.S3)) {
+                repeat(2) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.S3)) {
+                        repeat(COLUMNS) {
+                            Box(Modifier.weight(1f).aspectRatio(2f / 3f).background(Tokens.Surface1, RoundedCornerShape(Radii.Md)))
+                        }
+                    }
+                }
+            }
             paged.items.isEmpty() && paged.error == null -> Message("No titles in this category.")
             paged.items.isEmpty() -> RetryText(paged.error!!, memory) { scope.launch { withContext(Dispatchers.IO) { paged.loadNext() } } }
             // Right from the category rail enters the grid at its first visible title, not at the card level with the row.

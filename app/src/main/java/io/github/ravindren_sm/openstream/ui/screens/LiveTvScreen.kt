@@ -1,5 +1,6 @@
 package io.github.ravindren_sm.openstream.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -369,7 +370,11 @@ private fun ChannelList(
     }
     Box(Modifier.fillMaxSize()) {
         if (paged.items.isEmpty() && paged.error == null && !paged.exhausted) {
-            Message("Loading channels…")
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.S1)) {
+                repeat(8) {
+                    Box(Modifier.fillMaxWidth().height(72.dp).background(Tokens.Surface1, androidx.compose.foundation.shape.RoundedCornerShape(io.github.ravindren_sm.openstream.ui.theme.Radii.Md)))
+                }
+            }
         } else if (paged.items.isEmpty() && paged.error == null) {
             Message("No channels in this group.")
         } else {

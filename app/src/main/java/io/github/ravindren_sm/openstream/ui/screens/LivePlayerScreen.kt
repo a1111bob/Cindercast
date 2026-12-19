@@ -2,6 +2,13 @@ package io.github.ravindren_sm.openstream.ui.screens
 
 import android.content.Context
 import android.view.ViewGroup
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -536,11 +543,13 @@ fun LivePlayerScreen(
 
         // Bottom: the info banner. Missing guide data degrades to number and name.
         val showBanner = overlayVisible && channel != null && overlay == PlayerOverlay.None
-        if (showBanner) {
-            LiveInfoBanner(
-                channel, guideData?.takeIf { it.first == channel.id }?.second, nowSec,
-                Modifier.align(Alignment.BottomCenter).padding(Spacing.SafeHorizontal, Spacing.SafeVertical),
-            )
+        AnimatedVisibility(
+            visible = showBanner,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(Spacing.SafeHorizontal, Spacing.SafeVertical),
+            enter = fadeIn(tween(160)) + slideInVertically(tween(160, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))) { it / 6 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160, easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f))) { it / 6 },
+        ) {
+            channel?.let { ch -> LiveInfoBanner(ch, guideData?.takeIf { it.first == ch.id }?.second, nowSec) }
         }
 
         if (typed.isNotEmpty()) {
