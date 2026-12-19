@@ -404,7 +404,30 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
         delay(if (submitted) 0L else if (q.length >= 3) 350L else 800L)
         lastSubmitHandled = searchState.submitTick
         searchState.phase = SearchPhase.Loading
-        val result = withContext(Dispatchers.IO) { searchCatalog.search(q, searchState.filters, searchState.categories, effectivePolicy, if (orderByStats) personalization else null, tagEnricher::enrich) }
+        val result = withContext(Dispatchers.IO) {
+            searchCatalog.search(q, searchState.filters, searchState.categories, effectivePolicy, if (orderByStats) personalization else null, tagEnricher::enrich) { query ->
+                val needle = SearchRanking.normalize(query)
+                val now = System.currentTimeMillis() / 1000
+                val gameHits = sportsState.games.current(now)
+                    .filter { l -> SearchRanking.normalize(l.programme?.name.orEmpty()).contains(needle) }
+                val groupedGames = io.github.ravindren_sm.openstream.data.GameGroups.group(gameHits).map { g ->
+                    val label = if (g.live) "Live now" else "Upcoming"
+                    val ch = if (g.feeds.size == 1) "1 channel" else "${g.feeds.size} channels"
+                    io.github.ravindren_sm.openstream.data.ProgramHit(g.title, "$label · $ch", g.live, g.feeds.map { it.channel })
+                }
+                val guideHits = guideLoader.cachedGuides().flatMap { cg ->
+                    cg.programmes.filter { it.stopSec > now && SearchRanking.normalize(it.name).contains(needle) }
+                        .take(1).map { p -> cg.channel to p }
+                }.groupBy { (_, p) -> SearchRanking.normalize(p.name) }.values.take(8).mapNotNull { entries ->
+                    val first = entries.firstOrNull() ?: return@mapNotNull null
+                    val title = PortalText.decodeEntities(first.second.name)
+                    val live = entries.any { (_, p) -> p.startSec <= now }
+                    val ch = if (entries.size == 1) PortalText.decodeEntities(first.first.name) else "${entries.size} channels"
+                    io.github.ravindren_sm.openstream.data.ProgramHit(title, (if (live) "Live now" else "Upcoming") + " · $ch", live, entries.map { it.first })
+                }
+                (groupedGames + guideHits).distinctBy { SearchRanking.normalize(it.title) }.take(12)
+            }
+        }
         searchState.phase = when (result) {
             is CatalogResult.Ok -> { searchState.shown = result.value; searchState.shownKey = key; SearchPhase.Done(result.value) }
             is CatalogResult.Failed -> SearchPhase.Failed(result.message)
@@ -861,11 +884,9 @@ fun AppShell(store: SettingsStore, session: PortalSession, onExit: () -> Unit) {
                 SearchScreen(
                     state = searchState, portalUrl = portalUrl, memory = memory, connected = connected,
                     isFavoriteVod = favorites::isVod, isFavoriteChannel = favorites::isChannel,
-                    onOpenChannel = { i ->
-                        (searchState.phase as? SearchPhase.Done)?.let { done ->
-                            favPlayer = PagedChannels.fixed(done.results.channels)
-                            stack = stack.navigate(Route.LIVE_PLAYER, mapOf("item" to "$i", "src" to "fav", "from" to "search"), currentFocusId = memory.focusedId)
-                        }
+                    onOpenChannel = { feeds ->
+                        favPlayer = PagedChannels.fixed(feeds)
+                        stack = stack.navigate(Route.LIVE_PLAYER, mapOf("item" to "0", "src" to "fav", "from" to "search"), currentFocusId = memory.focusedId)
                     },
                     onOpenMovie = { group ->
                         recordSearch(searchState.query)

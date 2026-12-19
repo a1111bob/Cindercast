@@ -56,6 +56,7 @@ import io.github.ravindren_sm.openstream.ui.components.HEART
 const val SEARCH_INPUT_ID = "search-input"
 const val SEARCH_GO_ID = "search-go"
 const val SEARCH_BROWSE_ID = "search-browse"
+fun searchProgramFocusId(i: Int) = "search-prog-$i"
 fun searchChannelFocusId(i: Int) = "search-ch-$i"
 fun searchMovieFocusId(i: Int) = "search-mv-$i"
 fun searchShowFocusId(i: Int) = "search-sh-$i"
@@ -109,7 +110,8 @@ fun SearchScreen(
     connected: Boolean,
     isFavoriteVod: (VodItem) -> Boolean,
     isFavoriteChannel: (LiveChannel) -> Boolean,
-    onOpenChannel: (index: Int) -> Unit,
+    onOpenChannel: (feeds: List<LiveChannel>) -> Unit,
+    onOpenProgram: (feeds: List<LiveChannel>) -> Unit = onOpenChannel,
     onOpenMovie: (TitleGroup) -> Unit,
     onOpenShow: (TitleGroup) -> Unit,
     onPickSuggestion: (Suggestion) -> Unit,
@@ -140,7 +142,7 @@ fun SearchScreen(
         if (!state.focusResultsWhenDone) return@LaunchedEffect
         state.focusResultsWhenDone = false
         val r = done.results
-        val target = when { r.movies.isNotEmpty() -> searchMovieFocusId(0); r.shows.isNotEmpty() -> searchShowFocusId(0); r.channels.isNotEmpty() -> searchChannelFocusId(0); else -> SEARCH_INPUT_ID }
+        val target = when { r.programs.isNotEmpty() -> searchProgramFocusId(0); r.movies.isNotEmpty() -> searchMovieFocusId(0); r.shows.isNotEmpty() -> searchShowFocusId(0); r.channelGroups.isNotEmpty() -> searchChannelFocusId(0); else -> SEARCH_INPUT_ID }
         // The result row may take a few frames to appear (seen on the TV: focus stayed on the box), so keep asking for up to
         // a second, and stop if the viewer has already moved focus themselves.
         repeat(10) {
@@ -218,7 +220,7 @@ fun SearchScreen(
             is SearchPhase.Done -> Unit
         }
         if (shown != null && phase !is SearchPhase.Failed) {
-            Results(shown, state.query.trim(), state.filters.isActive, state.filters.summary { id -> state.categories.firstOrNull { it.id == id }?.title }, portalUrl, memory, isFavoriteVod, isFavoriteChannel, onOpenChannel, onOpenMovie, onOpenShow)
+            Results(shown, state.query.trim(), state.filters.isActive, state.filters.summary { id -> state.categories.firstOrNull { it.id == id }?.title }, portalUrl, memory, isFavoriteVod, isFavoriteChannel, onOpenChannel, onOpenProgram, onOpenMovie, onOpenShow)
         }
         IndexPanel(state.index, memory, onEnableIndex, onPauseIndex)
     }
@@ -260,7 +262,7 @@ private fun IndexPanel(status: IndexStatus, memory: FocusMemory, onEnable: () ->
 @Composable
 private fun Results(
     r: SearchResults, query: String, filtersOn: Boolean, filterSummary: String, portalUrl: String, memory: FocusMemory, isFavoriteVod: (VodItem) -> Boolean,
-    isFavoriteChannel: (LiveChannel) -> Boolean, onOpenChannel: (Int) -> Unit, onOpenMovie: (TitleGroup) -> Unit, onOpenShow: (TitleGroup) -> Unit,
+    isFavoriteChannel: (LiveChannel) -> Boolean, onOpenChannel: (List<LiveChannel>) -> Unit, onOpenProgram: (List<LiveChannel>) -> Unit, onOpenMovie: (TitleGroup) -> Unit, onOpenShow: (TitleGroup) -> Unit,
 ) {
     if (r.isEmpty) {
         Text("No matches for “$query”" + if (filtersOn) " with these filters" else "", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
@@ -270,11 +272,27 @@ private fun Results(
         style = Tokens.BodyLarge, color = Tokens.StatusWarning,
     )
     r.note?.let { Text(it, style = Tokens.Body, color = Tokens.StatusWarning) }
-    if (r.channels.isNotEmpty()) {
+    if (r.programs.isNotEmpty()) {
+        Text("On now & upcoming", style = Tokens.TitleMedium, color = Tokens.TextPrimary)
+        LazyRow(modifier = Modifier.keepHorizontalFocus(memory, searchProgramFocusId(0)), horizontalArrangement = Arrangement.spacedBy(Spacing.S3), contentPadding = Spacing.CardRow) {
+            itemsIndexed(r.programs, key = { i, p -> "$i:${p.title}" }) { i, p ->
+                ChannelCard(
+                    searchProgramFocusId(i),
+                    if (p.live) "LIVE" else "SOON",
+                    p.title + "\n" + p.subtitle,
+                    memory,
+                    { onOpenProgram(p.feeds) },
+                )
+            }
+        }
+    }
+    if (r.channelGroups.isNotEmpty()) {
         Text("Channels", style = Tokens.TitleMedium, color = Tokens.TextPrimary)
         LazyRow(modifier = Modifier.keepHorizontalFocus(memory, searchChannelFocusId(0)), horizontalArrangement = Arrangement.spacedBy(Spacing.S3), contentPadding = Spacing.CardRow) {
-            itemsIndexed(r.channels, key = { _, c -> c.id }) { i, c ->
-                ChannelCard(searchChannelFocusId(i), c.number, c.name + if (isFavoriteChannel(c)) "  $HEART" else "", memory, { onOpenChannel(i) })
+            itemsIndexed(r.channelGroups, key = { _, g -> g.key }) { i, g ->
+                val badge = if (g.count > 1) " (${g.count} feeds)" else ""
+                val fav = if (g.feeds.any(isFavoriteChannel)) "  $HEART" else ""
+                ChannelCard(searchChannelFocusId(i), g.best.number, g.best.name + badge + fav, memory, { onOpenChannel(g.feeds) })
             }
         }
     }

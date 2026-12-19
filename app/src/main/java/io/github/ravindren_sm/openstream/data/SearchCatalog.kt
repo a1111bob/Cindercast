@@ -4,6 +4,14 @@ import io.github.ravindren_sm.openstream.provider.LiveChannel
 import io.github.ravindren_sm.openstream.provider.PortalText
 import io.github.ravindren_sm.openstream.provider.VodItem
 
+/** A deduplicated live channel from Search, grouping quality/backup copies under one card. */
+class ChannelGroup(val key: String, val best: LiveChannel, val feeds: List<LiveChannel>) {
+    val count: Int get() = feeds.size
+}
+
+/** A live or upcoming programme/game found in cached guides, with every channel carrying it. */
+class ProgramHit(val title: String, val subtitle: String, val live: Boolean, val feeds: List<LiveChannel>)
+
 /** What a search found, grouped for the screen. [channelsFailed] means the channel list could not be read (movies and shows still count). */
 class SearchResults(
     val movies: List<TitleGroup>,
@@ -14,8 +22,10 @@ class SearchResults(
     val note: String? = null,
     /** Nothing passed the filters, so these are the matches without them. */
     val relaxed: Boolean = false,
+    val channelGroups: List<ChannelGroup> = SearchRanking.groupChannels(channels),
+    val programs: List<ProgramHit> = emptyList(),
 ) {
-    val isEmpty get() = movies.isEmpty() && shows.isEmpty() && channels.isEmpty()
+    val isEmpty get() = movies.isEmpty() && shows.isEmpty() && channels.isEmpty() && programs.isEmpty()
 }
 
 /** Ordering and matching rules for search results. Plain Kotlin, tested without Android. */
@@ -93,6 +103,27 @@ object SearchRanking {
             .map { it.channel }
         return (byNumber + byName).distinctBy { it.id }.take(MAX_CHANNELS)
     }
+
+    /** Groups duplicate quality/backup copies of a channel under one card, picking the highest-quality feed first. */
+    fun groupChannels(channels: List<LiveChannel>): List<ChannelGroup> {
+        if (channels.isEmpty()) return emptyList()
+        fun qualityRank(name: String): Int = when (ChannelNames.parse(PortalText.decodeEntities(name)).quality?.name?.uppercase()) {
+            "4K", "UHD", "2160P" -> 4
+            "FHD", "FULL HD", "1080P", "1080I" -> 3
+            "HD", "720P" -> 2
+            "SD", "576P", "480P" -> 1
+            else -> 0
+        }
+        val grouped = LinkedHashMap<String, MutableList<LiveChannel>>()
+        for (ch in channels) {
+            val k = ChannelVersions.key(ch.name).ifEmpty { ch.id }
+            grouped.getOrPut(k) { mutableListOf() }.add(ch)
+        }
+        return grouped.entries.map { (k, feeds) ->
+            val ordered = feeds.sortedWith(compareByDescending<LiveChannel> { qualityRank(it.name) }.thenBy { it.number.toIntOrNull() ?: Int.MAX_VALUE })
+            ChannelGroup(k, ordered.first(), ordered)
+        }
+    }
 }
 
 /** Debug-only observer of search steps: counts and which path was used, never the typed text. Set by the debug Application. */
@@ -122,18 +153,18 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
      * When filters leave nothing but the text alone matches something, those unfiltered matches are returned with
      * [SearchResults.relaxed] set, so the viewer sees that the title exists and that the filters hid it.
      */
-    fun search(query: String, filters: SearchFilters = SearchFilters(), categories: List<VodCategory> = emptyList(), policy: ContentPolicy = ContentPolicy(), personal: Personalization? = null, enrich: (List<VodItem>) -> List<VodItem> = { it }): CatalogResult<SearchResults> {
-        val first = searchOnce(query, filters, categories, policy, personal, enrich)
+    fun search(query: String, filters: SearchFilters = SearchFilters(), categories: List<VodCategory> = emptyList(), policy: ContentPolicy = ContentPolicy(), personal: Personalization? = null, enrich: (List<VodItem>) -> List<VodItem> = { it }, cachedPrograms: (String) -> List<ProgramHit> = { emptyList() }): CatalogResult<SearchResults> {
+        val first = searchOnce(query, filters, categories, policy, personal, enrich, cachedPrograms)
         if (!filters.isActive) return first
         val r = (first as? CatalogResult.Ok)?.value ?: return first
         if (!(r.movies.isEmpty() && r.shows.isEmpty())) return first
-        val loose = (searchOnce(query, SearchFilters(), categories, policy, personal, enrich) as? CatalogResult.Ok)?.value ?: return first
+        val loose = (searchOnce(query, SearchFilters(), categories, policy, personal, enrich, cachedPrograms) as? CatalogResult.Ok)?.value ?: return first
         if (loose.isEmpty) return first
         SearchHooks.event("relaxed movies=${loose.movies.size} shows=${loose.shows.size}")
-        return CatalogResult.Ok(SearchResults(loose.movies, loose.shows, loose.channels, loose.channelsFailed, note = loose.note, relaxed = true))
+        return CatalogResult.Ok(SearchResults(loose.movies, loose.shows, loose.channels, loose.channelsFailed, note = loose.note, relaxed = true, programs = loose.programs))
     }
 
-    private fun searchOnce(query: String, filters: SearchFilters, categories: List<VodCategory>, policy: ContentPolicy, personal: Personalization?, enrich: (List<VodItem>) -> List<VodItem>): CatalogResult<SearchResults> {
+    private fun searchOnce(query: String, filters: SearchFilters, categories: List<VodCategory>, policy: ContentPolicy, personal: Personalization?, enrich: (List<VodItem>) -> List<VodItem>, cachedPrograms: (String) -> List<ProgramHit>): CatalogResult<SearchResults> {
         val q = query.trim()
         val plan = FilterRules.plan(categories, filters)
         if (plan.none) return CatalogResult.Ok(SearchResults(emptyList(), emptyList(), emptyList(), note = "No category matches the language and category choices."))
@@ -187,10 +218,11 @@ class SearchCatalog(private val session: PortalSession, private val maxPages: In
         val kept = enriched.filter { FilterRules.passes(it, filters, categoryHint = it.id in hinted) && policy.passesAudience(it) && (filters.minRating != null || policy.passes(it)) }
         val ranked = SearchRanking.rank(kept, q, personal)
         val (channels, failed) = if (filters.isActive || policy.isKids) emptyList<LiveChannel>() to false else findChannels(q)
+        val programs = if (filters.isActive || policy.isKids) emptyList() else cachedPrograms(q)
         val movies = TitleMerge.group(ranked.filter { !it.isSeries })
         val shows = TitleMerge.group(ranked.filter { it.isSeries })
-        SearchHooks.event("titles=${titles.size} kept=${kept.size} movies=${movies.size} shows=${shows.size} channels=${channels.size} channelsFailed=$failed")
-        return CatalogResult.Ok(SearchResults(movies = movies, shows = shows, channels = channels, channelsFailed = failed, note = note))
+        SearchHooks.event("titles=${titles.size} kept=${kept.size} movies=${movies.size} shows=${shows.size} channels=${channels.size} programs=${programs.size} channelsFailed=$failed")
+        return CatalogResult.Ok(SearchResults(movies = movies, shows = shows, channels = channels, channelsFailed = failed, note = note, programs = programs))
     }
 
     /**
