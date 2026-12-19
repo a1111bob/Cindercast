@@ -56,17 +56,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+sealed interface SeasonsState {
+    data object Loading : SeasonsState
+    data class Loaded(val seasons: List<VodItem>) : SeasonsState
+    data class Failed(val message: String) : SeasonsState
+}
+
 /**
  * One show's page state, held by the shell so seasons, loaded episodes and scroll survive playing an episode and
  * coming back. The portal's levels: seasons, then a season's episodes (paged), then an episode's files.
  */
 class ShowDetailState(val show: VodItem, private val catalog: VodCatalog) {
-    var seasons: List<VodItem> by mutableStateOf(emptyList())
+    var seasonsState: SeasonsState by mutableStateOf(SeasonsState.Loading)
         private set
-    var seasonsLoaded: Boolean by mutableStateOf(false)
-        private set
-    var seasonsError: String? by mutableStateOf(null)
-        private set
+    val seasons: List<VodItem> get() = (seasonsState as? SeasonsState.Loaded)?.seasons.orEmpty()
+    val seasonsLoaded: Boolean get() = seasonsState is SeasonsState.Loaded
+    val seasonsError: String? get() = (seasonsState as? SeasonsState.Failed)?.message
     var selectedSeason: Int by mutableIntStateOf(0)
         private set
     var episodes: PagedTitles by mutableStateOf(PagedTitles { CatalogResult.Failed(LiveCatalog.NOT_CONNECTED) })
@@ -79,8 +84,8 @@ class ShowDetailState(val show: VodItem, private val catalog: VodCatalog) {
     /** Loads the seasons and selects the first. Blocking: call off the main thread. */
     fun loadSeasons() {
         when (val r = catalog.seasons(show)) {
-            is CatalogResult.Ok -> { seasons = r.value; seasonsLoaded = true; seasonsError = null; selectSeason(0, resetScroll = false) }
-            is CatalogResult.Failed -> seasonsError = r.message
+            is CatalogResult.Ok -> { seasonsState = SeasonsState.Loaded(r.value); selectSeason(0, resetScroll = false) }
+            is CatalogResult.Failed -> seasonsState = SeasonsState.Failed(r.message)
         }
     }
 
@@ -134,7 +139,12 @@ private fun fileFocusId(index: Int) = "file-$index"
 
 private const val PREFETCH_EPISODES = 6
 
-private class Chooser(val index: Int, val episode: VodItem, val files: List<VodItem>)
+private sealed interface EpisodeActionState {
+    data object Idle : EpisodeActionState
+    data object LoadingFiles : EpisodeActionState
+    data class Notice(val message: String) : EpisodeActionState
+    data class ChooseFile(val index: Int, val episode: VodItem, val files: List<VodItem>) : EpisodeActionState
+}
 
 /**
  * A show's page: poster and metadata, Play (the first episode of the selected season), season chips and the
@@ -156,38 +166,39 @@ fun ShowDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    var chooser: Chooser? by remember { mutableStateOf(null) }
-    var notice: String? by remember { mutableStateOf(null) }
-    var busy by remember { mutableStateOf(false) }
+    var actionState by remember { mutableStateOf<EpisodeActionState>(EpisodeActionState.Idle) }
 
     LaunchedEffect(connected) {
         if (connected && !state.seasonsLoaded) withContext(Dispatchers.IO) { state.loadSeasons() }
     }
 
     fun playEpisode(index: Int, episode: VodItem) {
-        if (busy) return
-        busy = true; notice = "Loading…"
+        if (actionState is EpisodeActionState.LoadingFiles) return
+        actionState = EpisodeActionState.LoadingFiles
         scope.launch {
             val r = withContext(Dispatchers.IO) { state.filesFor(episode) }
-            busy = false; notice = null
-            when (r) {
-                is CatalogResult.Failed -> notice = r.message
+            actionState = when (r) {
+                is CatalogResult.Failed -> EpisodeActionState.Notice(r.message)
                 is CatalogResult.Ok -> when {
-                    r.value.isEmpty() -> notice = VodCatalog.NO_FILES
-                    r.value.size == 1 -> onPlay(state.targetFor(r.value[0], episode), episodeFocusId(index))
-                    else -> chooser = Chooser(index, episode, r.value)
+                    r.value.isEmpty() -> EpisodeActionState.Notice(VodCatalog.NO_FILES)
+                    r.value.size == 1 -> {
+                        onPlay(state.targetFor(r.value[0], episode), episodeFocusId(index))
+                        EpisodeActionState.Idle
+                    }
+                    else -> EpisodeActionState.ChooseFile(index, episode, r.value)
                 }
             }
         }
     }
 
+    val chooseFile = actionState as? EpisodeActionState.ChooseFile
     // Back closes the chooser before it leaves the page, and puts focus back on the episode.
-    BackHandler(enabled = chooser != null) {
-        val index = chooser?.index
-        chooser = null
+    BackHandler(enabled = chooseFile != null) {
+        val index = chooseFile?.index
+        actionState = EpisodeActionState.Idle
         if (index != null) scope.launch { withFrameNanos { }; memory.tryFocus(episodeFocusId(index)) }
     }
-    LaunchedEffect(chooser) { if (chooser != null) { withFrameNanos { }; memory.tryFocus(fileFocusId(0)) } }
+    LaunchedEffect(chooseFile != null) { if (chooseFile != null) { withFrameNanos { }; memory.tryFocus(fileFocusId(0)) } }
 
     Box(modifier.fillMaxSize()) {
         Row(
@@ -208,7 +219,7 @@ fun ShowDetailScreen(
                 // Up from the seasons comes back to Play, not to the button nearest the middle of the (wide) season tab.
                 Row(Modifier.keepHorizontalFocus(memory, SHOW_PLAY_ID), horizontalArrangement = Arrangement.spacedBy(Spacing.S3), verticalAlignment = Alignment.CenterVertically) {
                     OsFocusable(id = SHOW_PLAY_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = {
-                        state.episodes.items.firstOrNull()?.let { playEpisode(0, it) } ?: run { notice = "Episodes are still loading." }
+                        state.episodes.items.firstOrNull()?.let { playEpisode(0, it) } ?: run { actionState = EpisodeActionState.Notice("Episodes are still loading.") }
                     }) { _ ->
                         Text("Play", style = Tokens.TitleMedium, color = Tokens.TextPrimary,
                             modifier = Modifier.padding(horizontal = Spacing.S4, vertical = Spacing.S1))
@@ -221,19 +232,24 @@ fun ShowDetailScreen(
                         Text(if (favorite) "$HEART  In favorites" else "Add to favorites", style = Tokens.TitleMedium, color = if (favorite) Tokens.StatusError else Tokens.TextPrimary,
                             modifier = Modifier.padding(horizontal = Spacing.S4, vertical = Spacing.S1))
                     }
-                    notice?.let { Text(it, style = Tokens.Body, color = if (busy) Tokens.TextSecondary else Tokens.StatusError) }
+                    when (val a = actionState) {
+                        EpisodeActionState.LoadingFiles -> Text("Loading…", style = Tokens.Body, color = Tokens.TextSecondary)
+                        is EpisodeActionState.Notice -> Text(a.message, style = Tokens.Body, color = Tokens.StatusError)
+                        EpisodeActionState.Idle, is EpisodeActionState.ChooseFile -> Unit
+                    }
                 }
-                when {
-                    state.seasonsError != null -> Retry(state.seasonsError!!, memory) {
+                when (val ss = state.seasonsState) {
+                    is SeasonsState.Failed -> Retry(ss.message, memory) {
                         scope.launch { withContext(Dispatchers.IO) { state.loadSeasons() } }
                     }
-                    !state.seasonsLoaded -> Text(if (connected) "Loading seasons…" else "Waiting for the portal connection…", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
-                    state.seasons.isEmpty() -> Text("No seasons.", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
-                    else -> {
+                    SeasonsState.Loading -> Text(if (connected) "Loading seasons…" else "Waiting for the portal connection…", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
+                    is SeasonsState.Loaded -> if (ss.seasons.isEmpty()) {
+                        Text("No seasons.", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
+                    } else {
                         // Left/Right stay on the season row; coming down from Play or up from the episodes lands on the season shown.
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.S1),
                             modifier = Modifier.padding(top = Spacing.S1).keepHorizontalFocus(memory, seasonFocusId(state.selectedSeason))) {
-                            itemsIndexed(state.seasons, key = { _, s -> s.id }) { index, season ->
+                            itemsIndexed(ss.seasons, key = { _, s -> s.id }) { index, season ->
                                 OsFocusable(id = seasonFocusId(index), memory = memory, variant = FocusVariant.TAB, onSelect = { state.selectSeason(index) }) { _ ->
                                     Text(
                                         PortalText.decodeEntities(season.name), style = Tokens.BodyLarge, maxLines = 1,
@@ -249,7 +265,7 @@ fun ShowDetailScreen(
             }
         }
 
-        chooser?.let { c ->
+        chooseFile?.let { c ->
             Box(Modifier.fillMaxSize().trapFocus().background(Tokens.BgCanvas.copy(alpha = 0.85f)), contentAlignment = Alignment.Center) {
                 Column(
                     Modifier.width(900.dp).background(Tokens.Surface1, RoundedCornerShape(Radii.Lg)).padding(Spacing.S3),

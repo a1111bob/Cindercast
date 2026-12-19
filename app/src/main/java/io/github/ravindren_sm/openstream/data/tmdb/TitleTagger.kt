@@ -26,6 +26,29 @@ class TaggerStatus(val hasKey: Boolean, val running: Boolean, val counts: Tagger
     companion object { val NONE = TaggerStatus(false, false, TaggerCounts(0, 0, 0)) }
 }
 
+/** Explicit state of the background title tagger. */
+sealed interface TaggerState {
+    val counts: TaggerCounts
+
+    data class NoKey(override val counts: TaggerCounts, val message: String? = null) : TaggerState
+    data class Idle(override val counts: TaggerCounts, val message: String? = null) : TaggerState
+    data class Paused(override val counts: TaggerCounts) : TaggerState
+    data class TaggingUntagged(override val counts: TaggerCounts) : TaggerState
+    data class BackfillingImdb(override val counts: TaggerCounts) : TaggerState
+    data class Complete(override val counts: TaggerCounts) : TaggerState
+    data class Failed(override val counts: TaggerCounts, val message: String) : TaggerState
+
+    fun toStatus(): TaggerStatus = when (this) {
+        is NoKey -> TaggerStatus(hasKey = false, running = false, counts = counts, message = message)
+        is Idle -> TaggerStatus(hasKey = true, running = false, counts = counts, message = message)
+        is Paused -> TaggerStatus(hasKey = true, running = true, counts = counts)
+        is TaggingUntagged -> TaggerStatus(hasKey = true, running = true, counts = counts)
+        is BackfillingImdb -> TaggerStatus(hasKey = true, running = true, counts = counts)
+        is Complete -> TaggerStatus(hasKey = true, running = false, counts = counts, message = "Every title has been checked.")
+        is Failed -> TaggerStatus(hasKey = true, running = false, counts = counts, message = message)
+    }
+}
+
 /**
  * Looks the portal's titles up in the online tag service, a few at a time, and keeps the age certification, genres, keywords and IMDb id
  * it finds. Opt-in (a key and Start), gentle (a pause between groups, nothing while a video plays), resumable (a title with a row is never
@@ -41,38 +64,84 @@ class TitleTagger(
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val pauseMillis: Long = 120,
 ) {
-    var status: TaggerStatus by mutableStateOf(TaggerStatus.NONE)
+    var state: TaggerState by mutableStateOf(TaggerState.NoKey(TaggerCounts(0, 0, 0)))
         private set
 
-    suspend fun refreshStatus(hasKey: Boolean, message: String? = null) { status = TaggerStatus(hasKey, enabled(), storage.counts(), message) }
+    val status: TaggerStatus
+        get() = state.toStatus()
+
+    suspend fun refreshStatus(hasKey: Boolean, message: String? = null) {
+        val counts = storage.counts()
+        state = when {
+            !hasKey -> TaggerState.NoKey(counts, message)
+            enabled() -> when (state) {
+                is TaggerState.Paused -> TaggerState.Paused(counts)
+                is TaggerState.BackfillingImdb -> TaggerState.BackfillingImdb(counts)
+                else -> TaggerState.TaggingUntagged(counts)
+            }
+            else -> TaggerState.Idle(counts, message)
+        }
+    }
 
     suspend fun run(canWork: () -> Boolean) {
         var failures = 0
         while (enabled()) {
-            if (!canWork()) { delay(2_000); continue }
+            if (!canWork()) {
+                state = TaggerState.Paused(state.counts)
+                delay(2_000)
+                continue
+            }
             val client = api()
-            if (client == null) { setEnabled(false); refreshStatus(false, "No key saved."); return }
+            if (client == null) {
+                setEnabled(false)
+                state = TaggerState.NoKey(storage.counts(), NO_KEY_MESSAGE)
+                return
+            }
             val fresh = storage.nextUntagged(BATCH)
             val fill = if (fresh.isEmpty()) storage.nextNeedingImdbId(BATCH) else emptyList()
-            if (fresh.isEmpty() && fill.isEmpty()) { setEnabled(false); refreshStatus(true, "Every title has been checked."); return }
+            if (fresh.isEmpty() && fill.isEmpty()) {
+                setEnabled(false)
+                state = TaggerState.Complete(storage.counts())
+                return
+            }
+            val taggingFresh = fresh.isNotEmpty()
+            state = activeState(taggingFresh, state.counts)
             val jobs: List<suspend () -> Outcome> = fresh.map { t -> suspend { tagOne(client, t) } } + fill.map { row -> suspend { addImdbId(client, row) } }
             for (group in jobs.chunked(WORKERS)) {
                 if (!enabled()) return
-                while (!canWork()) delay(2_000)
+                if (!canWork()) {
+                    state = TaggerState.Paused(state.counts)
+                    while (!canWork()) delay(2_000)
+                    state = activeState(taggingFresh, state.counts)
+                }
                 // A few at a time: each lookup is two slow requests, and the service allows many more per second than one worker makes.
                 val outcomes = coroutineScope { group.map { job -> async { job() } }.awaitAll() }
-                if (outcomes.any { it == Outcome.KeyRefused }) { setEnabled(false); refreshStatus(true, "The service refused the key. Check it and start again."); return }
+                if (outcomes.any { it == Outcome.KeyRefused }) {
+                    setEnabled(false)
+                    state = TaggerState.Failed(storage.counts(), KEY_REFUSED_MESSAGE)
+                    return
+                }
                 val wait = outcomes.filterIsInstance<Outcome.Wait>().maxOfOrNull { it.seconds }
                 val failed = outcomes.count { it == Outcome.Failed }
                 if (failed == 0 && wait == null) failures = 0
                 if (wait != null) delay(wait * 1_000)
-                if (failed > 0) { if (++failures >= MAX_FAILURES) { setEnabled(false); refreshStatus(true, "Stopped after repeated network errors."); return }; delay(5_000L * failures) }
+                if (failed > 0) {
+                    if (++failures >= MAX_FAILURES) {
+                        setEnabled(false)
+                        state = TaggerState.Failed(storage.counts(), NETWORK_ERRORS_MESSAGE)
+                        return
+                    }
+                    delay(5_000L * failures)
+                }
                 delay(pauseMillis)
             }
             refreshStatus(true)
         }
         refreshStatus(api() != null)
     }
+
+    private fun activeState(taggingFresh: Boolean, counts: TaggerCounts): TaggerState =
+        if (taggingFresh) TaggerState.TaggingUntagged(counts) else TaggerState.BackfillingImdb(counts)
 
     private sealed interface Outcome {
         data object Done : Outcome
@@ -124,5 +193,12 @@ class TitleTagger(
 
     private fun none(t: CatalogTitleEntity) = TitleTagEntity(t.kind, t.id, 0, null, null, null, null, null, null, false, nowMillis())
 
-    private companion object { const val BATCH = 40; const val WORKERS = 5; const val MAX_FAILURES = 6 }
+    private companion object {
+        const val BATCH = 40
+        const val WORKERS = 5
+        const val MAX_FAILURES = 6
+        const val NO_KEY_MESSAGE = "No key saved."
+        const val KEY_REFUSED_MESSAGE = "The service refused the key. Check it and start again."
+        const val NETWORK_ERRORS_MESSAGE = "Stopped after repeated network errors."
+    }
 }

@@ -43,7 +43,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -81,10 +81,31 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-private sealed interface VodPhase {
-    data object Resolving : VodPhase
-    data object Playing : VodPhase
-    class Failed(val message: String) : VodPhase
+private sealed interface VodPlaybackState {
+    data object Resolving : VodPlaybackState
+    data object Playing : VodPlaybackState
+    data object Recovering : VodPlaybackState
+    data object Ended : VodPlaybackState
+    data class Failed(val message: String) : VodPlaybackState
+}
+
+private sealed interface UpNextState {
+    data object Idle : UpNextState
+    data object Prefetching : UpNextState
+    data class Ready(val next: PlayTarget) : UpNextState
+    data class Countdown(val next: PlayTarget, val secondsLeft: Int) : UpNextState
+    data object None : UpNextState
+}
+
+private fun isUpNextVisible(
+    playbackState: VodPlaybackState,
+    upNext: UpNextState,
+    duration: Long,
+    position: Long,
+): Boolean {
+    if (upNext !is UpNextState.Ready && upNext !is UpNextState.Countdown) return false
+    return playbackState is VodPlaybackState.Ended ||
+        (playbackState is VodPlaybackState.Playing && duration > 0 && duration - position <= UP_NEXT_MILLIS)
 }
 
 private const val UP_NEXT_MILLIS = 30_000L          // "Up next" shows in the last 30 s
@@ -122,7 +143,7 @@ fun VodPlayerScreen(
     val recoveryJob = remember { arrayOfNulls<Job>(1) }
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
     var tracksOpen by remember { mutableStateOf(false) }
-    var phase: VodPhase by remember { mutableStateOf(VodPhase.Resolving) }
+    var playbackState: VodPlaybackState by remember { mutableStateOf(VodPlaybackState.Resolving) }
     var buffering by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -133,10 +154,7 @@ fun VodPlayerScreen(
     var notice: String? by remember { mutableStateOf(null) }
     var resumeApplied by remember { mutableStateOf(false) }
     // The episode that follows: looked for near the end, offered in the last 30 s, started 8 s after the end.
-    var nextTarget: PlayTarget? by remember { mutableStateOf(null) }
-    var nextLooked by remember { mutableStateOf(false) }
-    var ended by remember { mutableStateOf(false) }
-    var countdown by remember { mutableIntStateOf(0) }
+    var upNextState: UpNextState by remember { mutableStateOf(UpNextState.Idle) }
     val id = target?.resumeKey
     // The title playing now. The player listener and the save-on-exit code below are set up once, when the player opens; the
     // next episode changes [target] without reopening the player, so they read this instead of the first title's values
@@ -149,7 +167,7 @@ fun VodPlayerScreen(
     fun savePosition() {
         val target = playing ?: return
         val id = target.resumeKey
-        if (phase !is VodPhase.Playing) return
+        if (playbackState !is VodPlaybackState.Playing && playbackState !is VodPlaybackState.Recovering) return
         val pos = player.currentPosition
         val dur = knownDuration()
         if (pos > 0) history.record(target, pos, dur)   // Home's Continue watching
@@ -163,16 +181,21 @@ fun VodPlayerScreen(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY && !resumeApplied) {
-                    resumeApplied = true
-                    val start = ResumePolicy.startPosition(playing?.resumeKey?.let(resume::get), knownDuration())
-                    if (start > 0) { player.seekTo(start); notice = "Resumed at ${TimeText.format(start)}" }
+                if (state == Player.STATE_READY) {
+                    if (playbackState is VodPlaybackState.Recovering) playbackState = VodPlaybackState.Playing
+                    if (!resumeApplied) {
+                        resumeApplied = true
+                        val start = ResumePolicy.startPosition(playing?.resumeKey?.let(resume::get), knownDuration())
+                        if (start > 0) { player.seekTo(start); notice = "Resumed at ${TimeText.format(start)}" }
+                    }
                 }
-                if (state == Player.STATE_ENDED) ended = true
-                val done = playing
-                if (state == Player.STATE_ENDED && done != null) {
-                    resume.clear(done.resumeKey)
-                    history.record(done, knownDuration(), knownDuration())   // finished: leaves Continue watching
+                if (state == Player.STATE_ENDED) {
+                    playbackState = VodPlaybackState.Ended
+                    val done = playing
+                    if (done != null) {
+                        resume.clear(done.resumeKey)
+                        history.record(done, knownDuration(), knownDuration())   // finished: leaves Continue watching
+                    }
                 }
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { paused = !playWhenReady }
@@ -180,13 +203,13 @@ fun VodPlayerScreen(
             override fun onPlayerError(error: PlaybackException) {
                 if (recovery.shouldRecover(error.errorCode)) {
                     // A momentary failure: pick up again from where it stopped, without the viewer doing anything.
-                    notice = "Recovering…"
+                    playbackState = VodPlaybackState.Recovering
                     recoveryJob[0]?.cancel()
                     recoveryJob[0] = scope.launch { delay(PlaybackRecovery.RETRY_DELAY_MILLIS); player.prepare() }
                     return
                 }
                 val http = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-                phase = VodPhase.Failed(PlaybackMessages.forError(error.errorCode, http))
+                playbackState = VodPlaybackState.Failed(PlaybackMessages.forError(error.errorCode, http))
             }
         }
         player.addListener(listener)
@@ -205,14 +228,14 @@ fun VodPlayerScreen(
 
     LaunchedEffect(id, attempt) {   // id is the resume key
         recoveryJob[0]?.cancel(); recoveryJob[0] = null
-        if (target == null) { phase = VodPhase.Failed("This title is not available."); return@LaunchedEffect }
-        nextTarget = null; nextLooked = false; ended = false; countdown = 0
-        phase = VodPhase.Resolving
+        if (target == null) { playbackState = VodPlaybackState.Failed("This title is not available."); return@LaunchedEffect }
+        upNextState = UpNextState.Idle
+        playbackState = VodPlaybackState.Resolving
         resumeApplied = false
         recovery.reset()
         player.stop()
         when (val link = withContext(Dispatchers.IO) { playback.resolve(target.file) }) {
-            is StreamLink.Failed -> phase = VodPhase.Failed(link.message)
+            is StreamLink.Failed -> playbackState = VodPlaybackState.Failed(link.message)
             is StreamLink.Ok -> {
                 // External subtitle files from the portal ride along with the stream; their addresses never leave memory.
                 val subtitles = link.subtitles.mapNotNull { s ->
@@ -227,7 +250,7 @@ fun VodPlayerScreen(
                 player.prepare()
                 player.playWhenReady = true
                 paused = false
-                phase = VodPhase.Playing
+                playbackState = VodPlaybackState.Playing
             }
         }
     }
@@ -236,31 +259,45 @@ fun VodPlayerScreen(
     LaunchedEffect(Unit) {
         while (true) { position = player.currentPosition.coerceAtLeast(0); duration = knownDuration(); delay(500) }
     }
-    LaunchedEffect(phase) { if (phase is VodPhase.Playing) while (true) { delay(5_000); savePosition() } }
+    LaunchedEffect(playbackState) {
+        if (playbackState is VodPlaybackState.Playing || playbackState is VodPlaybackState.Recovering) {
+            while (true) { delay(5_000); savePosition() }
+        }
+    }
 
     // Look for the next episode once the last couple of minutes begin (a few portal requests), or at the end if not yet found.
     // The condition is a plain boolean, so the effect restarts only when it flips (a changing position would cancel the lookup).
-    val lookForNext = findNext != null && target?.kind == "EPISODE" && (ended || (duration > 0 && duration - position <= PREFETCH_MILLIS))
+    val isEnded = playbackState is VodPlaybackState.Ended
+    val lookForNext = findNext != null && target?.kind == "EPISODE" && (isEnded || (duration > 0 && duration - position <= PREFETCH_MILLIS))
     LaunchedEffect(id, lookForNext) {
         val finder = findNext ?: return@LaunchedEffect
         val current = target ?: return@LaunchedEffect
-        if (!lookForNext || nextLooked) return@LaunchedEffect
-        nextLooked = true
-        nextTarget = withContext(Dispatchers.IO) { finder(current) }
+        if (!lookForNext || upNextState !is UpNextState.Idle) return@LaunchedEffect
+        upNextState = UpNextState.Prefetching
+        val found = withContext(Dispatchers.IO) { finder(current) }
+        upNextState = if (found != null) UpNextState.Ready(found) else UpNextState.None
     }
-    LaunchedEffect(ended, nextTarget) {
-        val next = nextTarget ?: return@LaunchedEffect
-        if (!ended || !autoPlayNext) return@LaunchedEffect
-        for (s in AUTO_NEXT_SECONDS downTo 1) { countdown = s; delay(1_000) }
+    val readyNext = when (val s = upNextState) {
+        is UpNextState.Ready -> s.next
+        is UpNextState.Countdown -> s.next
+        else -> null
+    }
+    LaunchedEffect(isEnded, readyNext?.resumeKey) {
+        val next = readyNext ?: return@LaunchedEffect
+        if (!isEnded || !autoPlayNext) return@LaunchedEffect
+        for (s in AUTO_NEXT_SECONDS downTo 1) {
+            upNextState = UpNextState.Countdown(next, s)
+            delay(1_000)
+        }
         onPlayNext(next)
     }
 
     LaunchedEffect(overlayTick, paused) { overlayVisible = true; if (!paused) { delay(4_000); overlayVisible = false } }
     LaunchedEffect(notice) { if (notice != null) { delay(3_000); notice = null } }
 
-    LaunchedEffect(phase is VodPhase.Failed) {
+    LaunchedEffect(playbackState is VodPlaybackState.Failed) {
         withFrameNanos { }
-        memory.tryFocus(if (phase is VodPhase.Failed) PLAYER_RETRY_ID else PLAYER_SURFACE_ID)
+        memory.tryFocus(if (playbackState is VodPlaybackState.Failed) PLAYER_RETRY_ID else PLAYER_SURFACE_ID)
     }
 
     fun seekBy(delta: Long) {
@@ -299,8 +336,8 @@ fun VodPlayerScreen(
                     Key.MediaFastForward -> { seekBy(BIG_SEEK_MILLIS); true }
                     Key.MediaPlayPause, Key.P, Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         // With "Up next" showing, Select starts the next episode instead of pausing.
-                        val upNext = nextTarget
-                        if (upNext != null && (ended || (duration > 0 && duration - position <= UP_NEXT_MILLIS))) onPlayNext(upNext)
+                        val upNext = readyNext
+                        if (upNext != null && isUpNextVisible(playbackState, upNextState, duration, position)) onPlayNext(upNext)
                         else player.playWhenReady = !player.playWhenReady
                         true
                     }
@@ -322,10 +359,13 @@ fun VodPlayerScreen(
                 }
             },
             // Keep the screen on only while a title plays or is starting: paused, failed or finished, the screensaver may start.
-            update = { view -> view.keepScreenOn = phase !is VodPhase.Failed && !paused && !ended },
+            update = { view ->
+                view.keepScreenOn = playbackState !is VodPlaybackState.Failed &&
+                    playbackState !is VodPlaybackState.Ended && !paused
+            },
         )
 
-        if (overlayVisible && target != null && phase is VodPhase.Playing) {
+        if (overlayVisible && target != null && (playbackState is VodPlaybackState.Playing || playbackState is VodPlaybackState.Recovering || playbackState is VodPlaybackState.Ended)) {
             Text(
                 PortalText.decodeEntities(target.title), style = Tokens.TitleMedium, color = Tokens.TextPrimary, maxLines = 1,
                 modifier = Modifier.align(Alignment.TopStart).padding(Spacing.SafeHorizontal, Spacing.SafeVertical)
@@ -334,34 +374,33 @@ fun VodPlayerScreen(
             ProgressBar(position, duration, Modifier.align(Alignment.BottomCenter))
         }
 
-        nextTarget?.let { next ->
-            val remaining = duration - position
-            if (phase is VodPhase.Playing && (ended || (duration > 0 && remaining <= UP_NEXT_MILLIS))) {
-                Column(
-                    Modifier.align(Alignment.BottomEnd).padding(Spacing.SafeHorizontal, Spacing.SafeVertical + 96.dp)
-                        .background(Tokens.BgCanvas.copy(alpha = 0.85f)).padding(Spacing.S2),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.S1),
-                ) {
-                    Text("Up next", style = Tokens.Body, color = Tokens.TextSecondary)
-                    Text(PortalText.decodeEntities(next.subtitle ?: next.title), style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1)
-                    Text(if (ended && countdown > 0 && autoPlayNext) "Starting in $countdown s · Back to stay out" else "OK to play now", style = Tokens.Body, color = Tokens.AccentPrimary)
-                }
+        if (readyNext != null && isUpNextVisible(playbackState, upNextState, duration, position)) {
+            val countdown = (upNextState as? UpNextState.Countdown)?.secondsLeft ?: 0
+            Column(
+                Modifier.align(Alignment.BottomEnd).padding(Spacing.SafeHorizontal, Spacing.SafeVertical + 96.dp)
+                    .background(Tokens.BgCanvas.copy(alpha = 0.85f)).padding(Spacing.S2),
+                verticalArrangement = Arrangement.spacedBy(Spacing.S1),
+            ) {
+                Text("Up next", style = Tokens.Body, color = Tokens.TextSecondary)
+                Text(PortalText.decodeEntities(readyNext.subtitle ?: readyNext.title), style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 1)
+                Text(if (isEnded && countdown > 0 && autoPlayNext) "Starting in $countdown s · Back to stay out" else "OK to play now", style = Tokens.Body, color = Tokens.AccentPrimary)
             }
         }
 
-        when (val p = phase) {
-            VodPhase.Resolving -> Status("Starting…")
-            VodPhase.Playing -> when {
+        when (val state = playbackState) {
+            VodPlaybackState.Resolving -> Status("Starting…")
+            VodPlaybackState.Recovering -> Status(notice ?: "Recovering…")
+            VodPlaybackState.Playing, VodPlaybackState.Ended -> when {
                 notice != null -> Status(notice!!)
                 paused -> Status("Paused")
                 buffering -> Status("Buffering…")
             }
-            is VodPhase.Failed -> Column(
+            is VodPlaybackState.Failed -> Column(
                 Modifier.align(Alignment.Center).background(Tokens.BgCanvas.copy(alpha = 0.85f)).padding(Spacing.S3),
                 verticalArrangement = Arrangement.spacedBy(Spacing.S2),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(p.message, style = Tokens.BodyLarge, color = Tokens.StatusError)
+                Text(state.message, style = Tokens.BodyLarge, color = Tokens.StatusError)
                 OsFocusable(id = PLAYER_RETRY_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = { attempt++ }) { _ ->
                     Text("Select to try again", style = Tokens.BodyLarge, color = Tokens.TextPrimary,
                         modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))

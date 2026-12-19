@@ -16,6 +16,23 @@ class IndexStatus(val enabled: Boolean, val titles: Int, val percent: Int, val c
     companion object { val OFF = IndexStatus(false, 0, 0, false) }
 }
 
+/** Explicit state machine for [TitleIndexer]. */
+sealed interface IndexerState {
+    data class Off(val titles: Int = 0, val percent: Int = 0) : IndexerState
+    data class Paused(val titles: Int, val percent: Int, val message: String? = null) : IndexerState
+    data class Building(val titles: Int, val percent: Int) : IndexerState
+    data class Complete(val titles: Int) : IndexerState
+    data class Failed(val titles: Int, val percent: Int, val message: String) : IndexerState
+
+    fun toStatus(): IndexStatus = when (this) {
+        is Off -> IndexStatus(enabled = false, titles = titles, percent = percent, complete = false)
+        is Paused -> IndexStatus(enabled = false, titles = titles, percent = percent, complete = false, message = message)
+        is Building -> IndexStatus(enabled = true, titles = titles, percent = percent, complete = false)
+        is Complete -> IndexStatus(enabled = true, titles = titles, percent = 100, complete = true)
+        is Failed -> IndexStatus(enabled = false, titles = titles, percent = percent, complete = false, message = message)
+    }
+}
+
 /**
  * Builds a lean local copy of the portal's title names, one catalog page at a time, so search can suggest instantly.
  * Opt-in: nothing is downloaded until [enable] is called. Gentle by design: one request at a time through the shared portal
@@ -30,8 +47,11 @@ class TitleIndexer(
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val pauseBetweenMillis: Long = 300,
 ) {
-    var status: IndexStatus by mutableStateOf(IndexStatus.OFF)
+    var state: IndexerState by mutableStateOf(IndexerState.Off())
         private set
+
+    val status: IndexStatus
+        get() = state.toStatus()
 
     val enabled: Boolean get() = prefs.getBoolean(KEY_ENABLED, false)
 
@@ -51,15 +71,23 @@ class TitleIndexer(
 
     /** Forgets everything (the next [enable] starts over). */
     suspend fun clear() {
-        pause(); dao.clearTitles(); dao.clearProgress(); prefs.edit().remove(KEY_COMPLETED_AT).apply(); readyCategories = emptySet(); status = IndexStatus.OFF
+        pause(); dao.clearTitles(); dao.clearProgress(); prefs.edit().remove(KEY_COMPLETED_AT).apply(); readyCategories = emptySet(); state = IndexerState.Off()
     }
 
-    /** Reads the stored counts into [status] (cheap; call when the screen opens). */
+    /** Reads the stored counts into [state] (and derived [status]; cheap; call when the screen opens). */
     suspend fun refreshStatus(message: String? = null) {
         val progress = dao.progress()
         readyCategories = if (prefs.getInt(KEY_VERSION, 0) >= INDEX_VERSION) progress.filter { it.done }.mapTo(HashSet()) { it.categoryId } else emptySet()
         val complete = prefs.getLong(KEY_COMPLETED_AT, 0) > 0
-        status = IndexStatus(enabled, dao.titleCount(), percentOf(progress, knownCategories), complete, message)
+        val titles = dao.titleCount()
+        val percent = percentOf(progress, knownCategories)
+        state = when {
+            message != null -> IndexerState.Failed(titles, percent, message)
+            enabled && complete -> IndexerState.Complete(titles)
+            enabled -> IndexerState.Building(titles, percent)
+            titles > 0 || percent > 0 -> IndexerState.Paused(titles, percent)
+            else -> IndexerState.Off(titles, percent)
+        }
     }
 
     private var knownCategories: List<VodCategory> = emptyList()
@@ -76,7 +104,7 @@ class TitleIndexer(
             if (knownCategories.isEmpty()) {
                 when (val r = catalog.allCategories()) {
                     is CatalogResult.Ok -> knownCategories = r.value.filterNot { CategoryRules.isAdult(it.title) }
-                    is CatalogResult.Failed -> { if (++failures >= MAX_FAILURES) { refreshStatus("Indexing stopped: ${r.message}"); pause(); return }; delay(5_000); continue }
+                    is CatalogResult.Failed -> { if (++failures >= MAX_FAILURES) { pause(); refreshStatus("Indexing stopped: ${r.message}"); return }; delay(5_000); continue }
                 }
             }
             var progress = dao.progress().associateBy { it.categoryId }
@@ -101,7 +129,7 @@ class TitleIndexer(
                     refreshStatus()
                 }
                 is CatalogResult.Failed -> {
-                    if (++failures >= MAX_FAILURES) { refreshStatus("Indexing stopped: ${r.message}"); pause(); return }
+                    if (++failures >= MAX_FAILURES) { pause(); refreshStatus("Indexing stopped: ${r.message}"); return }
                     delay(5_000); continue
                 }
             }
