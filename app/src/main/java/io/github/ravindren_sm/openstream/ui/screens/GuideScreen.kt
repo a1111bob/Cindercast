@@ -56,6 +56,11 @@ const val GUIDE_GROUP_ID = "guide-group"
 const val GUIDE_SEARCH_ID = "guide-search"
 const val FAVORITES_GROUP = "fav"
 
+sealed interface GuideMode {
+    data object Grid : GuideMode
+    data object Search : GuideMode
+}
+
 /**
  * What the guide keeps while the viewer is elsewhere (held by the shell so the choice survives leaving the screen): which
  * channels it lists (the favorites, or one portal group), how far the time window has been scrolled, and the programme search.
@@ -68,7 +73,8 @@ class GuideState {
     /** The time window starts this many half hours after the current half hour. */
     var slotOffset by mutableIntStateOf(0)
     /** The programme search is open (it replaces the grid, so coming back from the player lands in it). */
-    var searchOpen by mutableStateOf(false)
+    var mode: GuideMode by mutableStateOf(GuideMode.Grid)
+    val searchOpen: Boolean get() = mode is GuideMode.Search
     var searchQuery by mutableStateOf("")
     /** Index of the search result last opened, so focus can return to it. */
     var searchResultIndex by mutableIntStateOf(0)
@@ -113,40 +119,43 @@ fun GuideScreen(
     }
     // Closing the search puts focus back on its button (the grid is composed again a frame later).
     var searchWasOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(state.searchOpen) {
-        if (state.searchOpen) searchWasOpen = true
-        else if (searchWasOpen) { searchWasOpen = false; withFrameNanos { }; withFrameNanos { }; memory.tryFocus(GUIDE_SEARCH_ID) }
+    LaunchedEffect(state.mode) {
+        when (state.mode) {
+            GuideMode.Search -> searchWasOpen = true
+            GuideMode.Grid -> if (searchWasOpen) { searchWasOpen = false; withFrameNanos { }; withFrameNanos { }; memory.tryFocus(GUIDE_SEARCH_ID) }
+        }
     }
 
     Box(modifier.fillMaxSize()) {
-        if (state.searchOpen) {
-            ProgrammeSearchLayer(
+        when (state.mode) {
+            GuideMode.Search -> ProgrammeSearchLayer(
                 state = state, loader = loader, favoriteChannels = favoriteChannels, nowSec = nowSec, memory = memory,
-                onOpenChannel = onOpenChannel, onClose = { state.searchOpen = false },
+                onOpenChannel = onOpenChannel, onClose = { state.mode = GuideMode.Grid },
             )
-        } else Column(Modifier.fillMaxSize().padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2), verticalArrangement = Arrangement.spacedBy(Spacing.S1)) {
-            // Down from either button enters the first row at its channel name (geometry alone would pick a cell, or skip the row).
-            val downToFirstRow = Modifier.focusProperties { down = if (paged.items.isNotEmpty()) memory.requesterFor(guideRowFocusId(0)) else FocusRequester.Default }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S3)) {
-                Text("TV Guide", style = Tokens.TitleLarge, color = Tokens.TextPrimary)
-                OsFocusable(id = GUIDE_GROUP_ID, memory = memory, variant = FocusVariant.BUTTON, modifier = downToFirstRow, onSelect = { picking = true }) { _ ->
-                    Text("Group: ${state.groupTitle.ifEmpty { "…" }}", style = Tokens.BodyLarge, color = Tokens.AccentPrimary,
-                        modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+            GuideMode.Grid -> Column(Modifier.fillMaxSize().padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2), verticalArrangement = Arrangement.spacedBy(Spacing.S1)) {
+                // Down from either button enters the first row at its channel name (geometry alone would pick a cell, or skip the row).
+                val downToFirstRow = Modifier.focusProperties { down = if (paged.items.isNotEmpty()) memory.requesterFor(guideRowFocusId(0)) else FocusRequester.Default }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S3)) {
+                    Text("TV Guide", style = Tokens.TitleLarge, color = Tokens.TextPrimary)
+                    OsFocusable(id = GUIDE_GROUP_ID, memory = memory, variant = FocusVariant.BUTTON, modifier = downToFirstRow, onSelect = { picking = true }) { _ ->
+                        Text("Group: ${state.groupTitle.ifEmpty { "…" }}", style = Tokens.BodyLarge, color = Tokens.AccentPrimary,
+                            modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                    }
+                    OsFocusable(id = GUIDE_SEARCH_ID, memory = memory, variant = FocusVariant.BUTTON, modifier = downToFirstRow, onSelect = { state.mode = GuideMode.Search }) { _ ->
+                        Text("Search programmes", style = Tokens.BodyLarge, color = Tokens.AccentPrimary,
+                            modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                    }
                 }
-                OsFocusable(id = GUIDE_SEARCH_ID, memory = memory, variant = FocusVariant.BUTTON, modifier = downToFirstRow, onSelect = { state.searchOpen = true }) { _ ->
-                    Text("Search programmes", style = Tokens.BodyLarge, color = Tokens.AccentPrimary,
-                        modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                when {
+                    paged.items.isEmpty() && paged.error == null && !paged.exhausted ->
+                        Text(if (connected) "Loading channels…" else "Waiting for the portal connection…", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
+                    paged.items.isEmpty() && paged.error != null -> Text(paged.error!!, style = Tokens.BodyLarge, color = Tokens.StatusError)
+                    paged.items.isEmpty() -> Text("No channels in this group.", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
+                    else -> GuideTimeGrid(
+                        state = state, channels = paged.items, listState = listState, loader = loader, nowSec = nowSec, memory = memory,
+                        onOpenChannel = { i -> onOpenChannel(paged.items, i) }, modifier = Modifier.weight(1f),
+                    )
                 }
-            }
-            when {
-                paged.items.isEmpty() && paged.error == null && !paged.exhausted ->
-                    Text(if (connected) "Loading channels…" else "Waiting for the portal connection…", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
-                paged.items.isEmpty() && paged.error != null -> Text(paged.error!!, style = Tokens.BodyLarge, color = Tokens.StatusError)
-                paged.items.isEmpty() -> Text("No channels in this group.", style = Tokens.BodyLarge, color = Tokens.TextSecondary)
-                else -> GuideTimeGrid(
-                    state = state, channels = paged.items, listState = listState, loader = loader, nowSec = nowSec, memory = memory,
-                    onOpenChannel = { i -> onOpenChannel(paged.items, i) }, modifier = Modifier.weight(1f),
-                )
             }
         }
         if (picking) {

@@ -62,6 +62,12 @@ import io.github.ravindren_sm.openstream.data.GuideLoader
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+sealed interface GenresState {
+    data object Loading : GenresState
+    data class Loaded(val all: List<LiveGenre>, val visible: List<LiveGenre>) : GenresState
+    data class Failed(val message: String) : GenresState
+}
+
 /**
  * Everything the Live TV screen needs to survive opening a channel and coming back: the genres,
  * the selected genre, the channels loaded so far and both scroll positions. Held by the app shell,
@@ -78,15 +84,13 @@ class LiveBrowseState(private val catalog: LiveCatalog) {
      * the shell derives the Sports rail and the background NFL search's groups from it, and as a plain field the shell did
      * not redraw when it filled (the NFL search then waited for some unrelated redraw, 42 s in one run).
      */
-    var allGenres: List<LiveGenre> by mutableStateOf(emptyList())
+    var genresState: GenresState by mutableStateOf(GenresState.Loading)
         private set
+    val allGenres: List<LiveGenre> get() = (genresState as? GenresState.Loaded)?.all.orEmpty()
     private var groupFilter: (LiveGenre) -> Boolean = { true }
-    var genres: List<LiveGenre> by mutableStateOf(emptyList())
-        private set
-    var genresLoaded: Boolean by mutableStateOf(false)
-        private set
-    var genresError: String? by mutableStateOf(null)
-        private set
+    val genres: List<LiveGenre> get() = (genresState as? GenresState.Loaded)?.visible.orEmpty()
+    val genresLoaded: Boolean get() = genresState is GenresState.Loaded
+    val genresError: String? get() = (genresState as? GenresState.Failed)?.message
     var selected: Int by mutableIntStateOf(0)
         private set
     /** The selected group in the portal's own order (by channel number), loaded a page at a time. */
@@ -115,18 +119,18 @@ class LiveBrowseState(private val catalog: LiveCatalog) {
         when (val r = catalog.genres()) {
             is CatalogResult.Ok -> androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
                 // One step for the screen: the groups and the group shown change together, so focus never lands on "All" first.
-                allGenres = r.value; genres = r.value.filter(groupFilter); genresLoaded = true; genresError = null
+                genresState = GenresState.Loaded(all = r.value, visible = r.value.filter(groupFilter))
                 select(rememberedIndex(), resetScroll = false, chosen = false)
             }
-            is CatalogResult.Failed -> genresError = r.message
+            is CatalogResult.Failed -> genresState = GenresState.Failed(r.message)
         }
     }
 
     /** Shows only the groups [filter] allows (null shows all). */
     fun applyGroupFilter(filter: ((LiveGenre) -> Boolean)?) {
         groupFilter = filter ?: { true }
-        if (!genresLoaded) return
-        genres = allGenres.filter(groupFilter)
+        val loaded = genresState as? GenresState.Loaded ?: return
+        genresState = loaded.copy(visible = loaded.all.filter(groupFilter))
         select(rememberedIndex(), resetScroll = true, chosen = false)
     }
 
@@ -257,9 +261,9 @@ fun LiveTvScreen(
     ) {
         // ---- genre rail ----
         Column(Modifier.width(RAIL_WIDTH).fillMaxHeight()) {
-            when {
+            when (val gs = state.genresState) {
                 // Left from a channel comes back to the group being watched, not to whichever group is level with the channel.
-                state.genresLoaded -> LazyColumn(state = state.genreListState, verticalArrangement = Arrangement.spacedBy(Spacing.S1),
+                is GenresState.Loaded -> LazyColumn(state = state.genreListState, verticalArrangement = Arrangement.spacedBy(Spacing.S1),
                     modifier = Modifier
                         // Leaving the rail with the group being watched scrolled out of view (the viewer looked further down
                         // without choosing): bring it back, so Left returns to it rather than to the group beside the channel.
@@ -270,7 +274,7 @@ fun LiveTvScreen(
                             }
                         }
                         .enterAt(memory) { genreFocusId(state.selected) }) {
-                    itemsIndexed(state.genres, key = { _, g -> g.id }) { index, genre ->
+                    itemsIndexed(gs.visible, key = { _, g -> g.id }) { index, genre ->
                         OsFocusable(
                             id = genreFocusId(index), memory = memory, variant = FocusVariant.ROW,
                             modifier = Modifier.fillMaxWidth().onMenuKey { onTogglePinGenre(genre) },
@@ -285,14 +289,14 @@ fun LiveTvScreen(
                         }
                     }
                 }
-                state.genresError != null -> RetryRow(state.genresError!!, memory) {
+                is GenresState.Failed -> RetryRow(gs.message, memory) {
                     scope.launch {
                         withContext(Dispatchers.IO) { state.loadGenres() }
                         // The retry row is gone once the genres load; without this, focus falls to the top tab.
                         if (state.genresLoaded) { withFrameNanos { }; memory.tryFocus(genreFocusId(0)) }
                     }
                 }
-                else -> Message(if (connected) "Loading channel groups…" else "Waiting for the portal connection…")
+                GenresState.Loading -> Message(if (connected) "Loading channel groups…" else "Waiting for the portal connection…")
             }
         }
 

@@ -153,27 +153,26 @@ class PagedTitles(private val keep: (VodItem) -> Boolean = { true }, private val
         private set
     var total: Int? by mutableStateOf(null)
         private set
-    var error: String? by mutableStateOf(null)
+    var pageState: PageState by mutableStateOf(PageState.Idle)
         private set
-    var loading: Boolean by mutableStateOf(false)
-        private set
-    var exhausted: Boolean by mutableStateOf(false)
-        private set
+    val error: String? get() = (pageState as? PageState.Error)?.message
+    val loading: Boolean get() = pageState is PageState.Loading
+    val exhausted: Boolean get() = pageState is PageState.Exhausted
 
     private var nextPage = 1
 
     /** Loads one more page. Blocking. Does nothing if a load is running or paging is finished. */
     fun loadNext() {
         synchronized(this) {
-            if (loading || exhausted) return
-            loading = true
+            if (pageState is PageState.Loading || pageState is PageState.Exhausted) return
+            pageState = PageState.Loading
         }
-        error = null
+        var nextState: PageState = PageState.Ready
         try {
             // A page can come back with nothing the filter keeps: read on (a few pages at most) so the list still grows.
             val before = items.size
             var tries = 0
-            while (items.size == before && !exhausted && tries++ < MAX_PAGES_PER_LOAD) {
+            while (items.size == before && nextState !is PageState.Exhausted && tries++ < MAX_PAGES_PER_LOAD) {
                 when (val r = fetchPage(nextPage)) {
                     is CatalogResult.Ok -> {
                         val page = r.value
@@ -184,13 +183,13 @@ class PagedTitles(private val keep: (VodItem) -> Boolean = { true }, private val
                         items = items + kept
                         total = page.totalItems
                         nextPage++
-                        exhausted = !page.hasMore(items.size + dropped)
+                        nextState = if (page.hasMore(items.size + dropped)) PageState.Ready else PageState.Exhausted
                     }
-                    is CatalogResult.Failed -> { error = r.message; break }
+                    is CatalogResult.Failed -> { nextState = PageState.Error(r.message); break }
                 }
             }
         } finally {
-            loading = false
+            pageState = nextState
         }
     }
 

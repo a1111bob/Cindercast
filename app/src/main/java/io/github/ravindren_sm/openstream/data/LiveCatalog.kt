@@ -60,6 +60,15 @@ class LiveCatalog(private val session: PortalSession) {
     }
 }
 
+/** Explicit paging state shared by [PagedChannels] and [PagedTitles]. */
+sealed interface PageState {
+    data object Idle : PageState
+    data object Loading : PageState
+    data object Ready : PageState
+    data class Error(val message: String) : PageState
+    data object Exhausted : PageState
+}
+
 /**
  * Channels of one genre, loaded a server page at a time (never the whole catalog: this portal has
  * about 5,000 live channels). The UI calls [loadNext] from a background thread when the user nears
@@ -73,12 +82,11 @@ class PagedChannels(private val fetchPage: (Int) -> CatalogResult<LiveChannelPag
         private set
     var total: Int? by mutableStateOf(null)
         private set
-    var error: String? by mutableStateOf(null)
+    var pageState: PageState by mutableStateOf(PageState.Idle)
         private set
-    var loading: Boolean by mutableStateOf(false)
-        private set
-    var exhausted: Boolean by mutableStateOf(false)
-        private set
+    val error: String? get() = (pageState as? PageState.Error)?.message
+    val loading: Boolean get() = pageState is PageState.Loading
+    val exhausted: Boolean get() = pageState is PageState.Exhausted
 
     private var nextPage = 1
 
@@ -92,10 +100,10 @@ class PagedChannels(private val fetchPage: (Int) -> CatalogResult<LiveChannelPag
     /** Loads one more page. Blocking. Does nothing if a load is running or paging is finished. */
     fun loadNext() {
         synchronized(this) {
-            if (loading || exhausted) return
-            loading = true
+            if (pageState is PageState.Loading || pageState is PageState.Exhausted) return
+            pageState = PageState.Loading
         }
-        error = null
+        var nextState: PageState = PageState.Ready
         try {
             when (val r = fetchPage(nextPage)) {
                 is CatalogResult.Ok -> {
@@ -105,12 +113,12 @@ class PagedChannels(private val fetchPage: (Int) -> CatalogResult<LiveChannelPag
                     items = items + page.items.filter { it.id !in known }
                     total = page.totalItems
                     nextPage++
-                    exhausted = !page.hasMore(items.size)
+                    nextState = if (page.hasMore(items.size)) PageState.Ready else PageState.Exhausted
                 }
-                is CatalogResult.Failed -> error = r.message
+                is CatalogResult.Failed -> nextState = PageState.Error(r.message)
             }
         } finally {
-            loading = false
+            pageState = nextState
         }
     }
 }

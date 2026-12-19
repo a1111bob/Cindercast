@@ -89,15 +89,23 @@ class BrowseViewStore(private val prefs: android.content.SharedPreferences) {
     }
 }
 
+/** State of the category list for one VOD tab. */
+sealed interface CategoriesState {
+    data object Loading : CategoriesState
+    data class Loaded(val all: List<VodCategory>, val visible: List<VodCategory>) : CategoriesState
+    data class Failed(val message: String) : CategoriesState
+}
+
 class VodBrowseState(private val catalog: VodCatalog, val kind: VodKind) {
-    private var allCategories: List<VodCategory> = emptyList()
     private var scope: DefaultScope? = null
-    var categories: List<VodCategory> by mutableStateOf(emptyList())
+    var categoriesState: CategoriesState by mutableStateOf(CategoriesState.Loading)
         private set
-    var categoriesLoaded: Boolean by mutableStateOf(false)
-        private set
-    var categoriesError: String? by mutableStateOf(null)
-        private set
+    val categories: List<VodCategory>
+        get() = (categoriesState as? CategoriesState.Loaded)?.visible.orEmpty()
+    val categoriesLoaded: Boolean
+        get() = categoriesState is CategoriesState.Loaded
+    val categoriesError: String?
+        get() = (categoriesState as? CategoriesState.Failed)?.message
     var selected: Int by mutableIntStateOf(0)
         private set
     var titles: PagedTitles by mutableStateOf(PagedTitles { CatalogResult.Failed(LiveCatalog.NOT_CONNECTED) })
@@ -139,8 +147,11 @@ class VodBrowseState(private val catalog: VodCatalog, val kind: VodKind) {
     /** Loads the categories and selects the first. Blocking: call off the main thread. */
     fun loadCategories() {
         when (val r = catalog.categories(kind)) {
-            is CatalogResult.Ok -> { allCategories = r.value; categories = visible(r.value); categoriesLoaded = true; categoriesError = null; select(0, resetScroll = false) }
-            is CatalogResult.Failed -> categoriesError = r.message
+            is CatalogResult.Ok -> {
+                categoriesState = CategoriesState.Loaded(r.value, visible(r.value))
+                select(0, resetScroll = false)
+            }
+            is CatalogResult.Failed -> categoriesState = CategoriesState.Failed(r.message)
         }
     }
 
@@ -173,16 +184,16 @@ class VodBrowseState(private val catalog: VodCatalog, val kind: VodKind) {
     /** Sets which categories the profile may see (called when the profile changes); the list is rebuilt from the first category. */
     fun applyCategoryRule(rule: (VodCategory) -> Boolean) {
         categoryRule = rule
-        if (!categoriesLoaded) return
-        categories = visible(allCategories)
+        val loaded = categoriesState as? CategoriesState.Loaded ?: return
+        categoriesState = loaded.copy(visible = visible(loaded.all))
         select(0, resetScroll = true)
     }
 
     /** Applies (or, with null, removes) the saved search defaults to this list: fewer categories, and a filter on each title. */
     fun applyScope(newScope: DefaultScope?) {
         scope = newScope
-        if (!categoriesLoaded) return
-        categories = visible(allCategories)
+        val loaded = categoriesState as? CategoriesState.Loaded ?: return
+        categoriesState = loaded.copy(visible = visible(loaded.all))
         select(0, resetScroll = true)
     }
 
@@ -253,38 +264,44 @@ fun VodBrowseScreen(
         horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
     ) {
         Column(Modifier.width(440.dp).fillMaxHeight()) {
-            when {
-                state.categoriesLoaded && state.categories.isEmpty() -> Message("No categories.")
-                // Left from the grid comes back to the category being browsed, not to whichever row is level with the card.
-                state.categoriesLoaded -> LazyColumn(
-                    state = state.categoryListState, verticalArrangement = Arrangement.spacedBy(Spacing.S1),
-                    modifier = Modifier.enterAt(memory) { categoryFocusId(state.selected) },
-                ) {
-                    itemsIndexed(state.categories, key = { _, c -> c.id }) { index, category ->
-                        OsFocusable(
-                            id = categoryFocusId(index), memory = memory, variant = FocusVariant.ROW,
-                            modifier = Modifier.fillMaxWidth().onMenuKey { onTogglePin(category) }, onSelect = { state.select(index) },
-                        ) { _ ->
-                            Text(
-                                category.title + if (isPinned(category)) "  ✓" else "", style = Tokens.BodyLarge, maxLines = 1,
-                                color = if (index == state.selected) Tokens.AccentPrimary else Tokens.TextPrimary,
-                                modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp),
-                            )
+            when (val cs = state.categoriesState) {
+                is CategoriesState.Loaded -> {
+                    if (cs.visible.isEmpty()) {
+                        Message("No categories.")
+                    } else {
+                        // Left from the grid comes back to the category being browsed, not to whichever row is level with the card.
+                        LazyColumn(
+                            state = state.categoryListState, verticalArrangement = Arrangement.spacedBy(Spacing.S1),
+                            modifier = Modifier.enterAt(memory) { categoryFocusId(state.selected) },
+                        ) {
+                            itemsIndexed(cs.visible, key = { _, c -> c.id }) { index, category ->
+                                OsFocusable(
+                                    id = categoryFocusId(index), memory = memory, variant = FocusVariant.ROW,
+                                    modifier = Modifier.fillMaxWidth().onMenuKey { onTogglePin(category) }, onSelect = { state.select(index) },
+                                ) { _ ->
+                                    Text(
+                                        category.title + if (isPinned(category)) "  ✓" else "", style = Tokens.BodyLarge, maxLines = 1,
+                                        color = if (index == state.selected) Tokens.AccentPrimary else Tokens.TextPrimary,
+                                        modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                state.categoriesError != null -> RetryText(state.categoriesError!!, memory) {
+                is CategoriesState.Failed -> RetryText(cs.message, memory) {
                     scope.launch {
                         withContext(Dispatchers.IO) { state.loadCategories() }
                         if (state.categoriesLoaded) { withFrameNanos { }; memory.tryFocus(categoryFocusId(0)) }
                     }
                 }
-                else -> Message(if (connected) "Loading categories…" else "Waiting for the portal connection…")
+                CategoriesState.Loading -> Message(if (connected) "Loading categories…" else "Waiting for the portal connection…")
             }
         }
 
         Column(Modifier.weight(1f).fillMaxHeight()) {
-            if (state.categoriesLoaded && state.categories.isNotEmpty()) TitleGrid(state, portalUrl, memory, onOpen, isFavorite) { picker = it }
+            val loaded = state.categoriesState as? CategoriesState.Loaded
+            if (loaded != null && loaded.visible.isNotEmpty()) TitleGrid(state, portalUrl, memory, onOpen, isFavorite) { picker = it }
         }
     }
     when (picker) {
