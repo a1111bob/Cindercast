@@ -10,9 +10,16 @@ import java.net.URI
  * What the user types on the TV: the portal URL and the registered device MAC. Held in memory
  * and stored only sealed (see [AesGcmBox]). [toString] prints no values (CLAUDE.md rule 3).
  */
-class PortalSettings private constructor(val portalUrl: String, val mac: String) {
+class PortalSettings private constructor(
+    val portalUrl: String,
+    val mac: String,
+    /** Optional STB serial number; some portals bind the account to it as well as to the MAC. Empty = not sent. */
+    val serial: String = "",
+    /** Optional device ID; same purpose as [serial]. Empty = not sent. */
+    val deviceId: String = "",
+) {
 
-    override fun toString() = "PortalSettings(portalUrl=<redacted>, mac=<redacted>)"
+    override fun toString() = "PortalSettings(portalUrl=<redacted>, mac=<redacted>, serial=<redacted>, deviceId=<redacted>)"
 
     /** For on-screen display: scheme, then the host with all but its last 5 characters hidden. */
     fun maskedUrl(): String {
@@ -32,11 +39,15 @@ class PortalSettings private constructor(val portalUrl: String, val mac: String)
     val isCleartext: Boolean get() = portalUrl.startsWith("http://", ignoreCase = true)
 
     /** Values the [Redactor] must mask, with the same labels the probe uses. */
-    fun secrets(): Map<String, String> = mapOf("PORTAL_URL" to portalUrl, "EMU_MAC" to mac)
+    fun secrets(): Map<String, String> =
+        mapOf("PORTAL_URL" to portalUrl, "EMU_MAC" to mac) +
+            (if (serial.isNotEmpty()) mapOf("EMU_SERIAL" to serial) else emptyMap()) +
+            (if (deviceId.isNotEmpty()) mapOf("EMU_DEVICE_ID" to deviceId) else emptyMap())
 
     fun toBytes(): ByteArray =
         Json.encodeToString(JsonObject.serializer(), JsonObject(mapOf(
             "portalUrl" to JsonPrimitive(portalUrl), "mac" to JsonPrimitive(mac),
+            "serial" to JsonPrimitive(serial), "deviceId" to JsonPrimitive(deviceId),
         ))).toByteArray(Charsets.UTF_8)
 
     sealed interface Result {
@@ -51,10 +62,12 @@ class PortalSettings private constructor(val portalUrl: String, val mac: String)
         URL_NO_HOST("The portal address has no host name."),
         MAC_EMPTY("Enter the registered MAC address."),
         MAC_BAD("The MAC address must be 12 hexadecimal digits, like 00:1A:79:12:34:56."),
+        SERIAL_BAD("The serial number may only contain letters and digits."),
+        DEVICE_ID_BAD("The device ID may only contain letters and digits."),
     }
 
     companion object {
-        fun validate(portalUrl: String, mac: String): Result {
+        fun validate(portalUrl: String, mac: String, serial: String = "", deviceId: String = ""): Result {
             val problems = mutableListOf<Problem>()
             val url = portalUrl.trim()
             var host: String? = null
@@ -71,8 +84,12 @@ class PortalSettings private constructor(val portalUrl: String, val mac: String)
             }
             val normalizedMac = normalizeMac(mac)
             if (mac.isBlank()) problems += Problem.MAC_EMPTY else if (normalizedMac == null) problems += Problem.MAC_BAD
+            val sn = serial.trim()
+            val did = deviceId.trim()
+            if (sn.isNotEmpty() && !sn.all { it.isLetterOrDigit() }) problems += Problem.SERIAL_BAD
+            if (did.isNotEmpty() && !did.all { it.isLetterOrDigit() }) problems += Problem.DEVICE_ID_BAD
             if (problems.isNotEmpty() || host == null || normalizedMac == null) return Result.Invalid(problems)
-            return Result.Valid(PortalSettings(url, normalizedMac))
+            return Result.Valid(PortalSettings(url, normalizedMac, sn, did))
         }
 
         /** Accepts "00:1a:79:..", "00-1A-79-..", or 12 digits without separators; returns AA:BB:CC:DD:EE:FF. */
@@ -87,7 +104,9 @@ class PortalSettings private constructor(val portalUrl: String, val mac: String)
             val o = Json.parseToJsonElement(String(bytes, Charsets.UTF_8)) as? JsonObject
             val url = (o?.get("portalUrl") as? JsonPrimitive)?.contentOrNull
             val mac = (o?.get("mac") as? JsonPrimitive)?.contentOrNull
-            (validate(url ?: "", mac ?: "") as? Result.Valid)?.settings
+            val serial = (o?.get("serial") as? JsonPrimitive)?.contentOrNull
+            val deviceId = (o?.get("deviceId") as? JsonPrimitive)?.contentOrNull
+            (validate(url ?: "", mac ?: "", serial ?: "", deviceId ?: "") as? Result.Valid)?.settings
         } catch (_: Exception) {
             null
         }

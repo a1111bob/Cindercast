@@ -109,6 +109,6 @@ class PortalSession(
 
     companion object {
         private fun defaultManager(s: PortalSettings, interceptors: List<okhttp3.Interceptor>) =
-            SessionManager(StalkerClient(s.portalUrl, s.mac, HttpProbe(RequestPacer(), 1_000_000, interceptors), StalkerIdentity.HONEST))
+            SessionManager(StalkerClient(s.portalUrl, s.mac, HttpProbe(RequestPacer(), 1_000_000, interceptors), StalkerIdentity.HONEST, s.serial, s.deviceId))
     }
 }

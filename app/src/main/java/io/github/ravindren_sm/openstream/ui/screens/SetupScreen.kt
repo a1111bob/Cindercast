@@ -73,13 +73,15 @@ fun SetupScreen(
     var step by remember { mutableStateOf(SetupStep.WELCOME) }
     var url by remember { mutableStateOf("") }
     var mac by remember { mutableStateOf("") }
+    var serial by remember { mutableStateOf("") }
+    var deviceId by remember { mutableStateOf("") }
     var showProblems by remember { mutableStateOf(false) }
     var test by remember { mutableStateOf<TestResult>(TestResult.Idle) }
     var saveError by remember { mutableStateOf<String?>(null) }
     var companionServer by remember { mutableStateOf<CompanionServer?>(null) }
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val validation = PortalSettings.validate(url, mac)
+    val validation = PortalSettings.validate(url, mac, serial, deviceId)
 
     DisposableEffect(step, lifecycleOwner, companionPort) {
         if (step != SetupStep.PORTAL) {
@@ -100,6 +102,8 @@ fun SetupScreen(
                     scope.launch(Dispatchers.Main) {
                         url = settings.portalUrl
                         mac = settings.mac
+                        serial = settings.serial
+                        deviceId = settings.deviceId
                         showProblems = false
                         saveError = null
                         test = result
@@ -216,6 +220,24 @@ fun SetupScreen(
                     label = "Registered MAC address",
                     hint = "12 hexadecimal digits, like 00:1A:79:12:34:56",
                     error = problemFor(PortalSettings.Problem.MAC_EMPTY, PortalSettings.Problem.MAC_BAD),
+                    keyboardType = KeyboardType.Ascii,
+                    downId = "setup-serial",
+                )
+                OsTextField(
+                    id = "setup-serial", memory = memory, value = serial,
+                    onValueChange = { serial = it; test = TestResult.Idle; saveError = null },
+                    label = "Serial number (optional)",
+                    hint = "Only if your provider ties the account to it, as StbEmu's profile shows",
+                    error = problemFor(PortalSettings.Problem.SERIAL_BAD),
+                    keyboardType = KeyboardType.Ascii,
+                    downId = "setup-device-id",
+                )
+                OsTextField(
+                    id = "setup-device-id", memory = memory, value = deviceId,
+                    onValueChange = { deviceId = it; test = TestResult.Idle; saveError = null },
+                    label = "Device ID (optional)",
+                    hint = "Only if your provider ties the account to it, as StbEmu's profile shows",
+                    error = problemFor(PortalSettings.Problem.DEVICE_ID_BAD),
                     keyboardType = KeyboardType.Ascii,
                     imeAction = ImeAction.Done,
                     downId = "setup-test",      // Down from here lands on "Test connection", not the nearest button
