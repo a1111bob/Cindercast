@@ -71,6 +71,13 @@ by hand, once:
    (the old app) > **Force stop**. Do this each time you switch between the two, or the provider may refuse one of them.
 4. You can keep the old app installed as a fallback, but only run one of them at a time.
 
+**"Connection failed ... not authorized (status 1)" with the right MAC?** Some providers also check the serial number and device
+ID that the old app sends, and reply `Device conflict - device_id mismatch`. Cindercast 0.1.3 sends the MAC only, so for those
+providers the test fails even though the old app works. Note the old app's serial number and device ID too (StbEmu: profile
+screen) and see [Device identity](PROTOCOL_NOTES.md#device-identity-sn-device_id-and-device_id2-observed-2026-12-20-one-provider)
+in the protocol notes. If the test says "handshake failed (301)" instead, your portal address redirects to another host: use the
+address it redirects to.
+
 ## The remote
 
 | Key | Does |

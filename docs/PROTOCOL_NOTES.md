@@ -115,3 +115,33 @@ One-run device test (at most 10 portal requests, about 8.5 minutes, no playback)
 4. 240 s idle, no watchdog; then `get_genres` again           (1)  -> does the token expire without it?
 5. only if step 4 says `Authorization failed.`: handshake, `get_profile`, `get_genres` (3)
 If step 4 still succeeds, the re-auth path is covered by unit tests only, and the log says so.
+
+## Device identity: `sn`, `device_id` and `device_id2` (observed 2026-12-20, one provider)
+
+Symptom: Cindercast 0.1.3 reaches the portal (handshake HTTP 200, `get_profile` HTTP 200) but "Test connection" says
+"not authorized (status 1)", while an STB emulator on the same Fire TV, with the same MAC, plays fine.
+
+Cause, read from the `get_profile` reply on a replay of the same two calls: `js.status` is `1` and `js.msg` is
+`Device conflict - device_id mismatch`. The Cindercast `Cookie: mac=...` header alone is not enough for this portal. It also
+checks the STB identity the emulator sends:
+
+| Request parameters on `get_profile` | Result |
+|---|---|
+| MAC only (what 0.1.3 sends) | `status=1`, `Device conflict - device_id mismatch` |
+| plus `sn` and `device_id` | `status=1`, same message |
+| plus `sn`, `device_id` **and `device_id2`** | `status=0`, full profile |
+| MAG-style `ver`, `hw_version`, `num_banks`, `image_version`, `client_type`, `api_signature` without `device_id2` | `status=1` |
+
+So `device_id2` is the missing piece. Emulators default it to the same value as `device_id` (in StbEmu the profile's
+"Device ID" with "Use MAC-based device ID" ticked, and "Custom Device ID2 and signature" unticked). The portal also accepted the
+app's own honest User-Agent, with or without `X-User-Agent`, so no MAG User-Agent is needed for this.
+
+Where the values come from: the old app's profile screen shows the MAC, the serial number and the device ID. Reuse the same three.
+
+Related: the portal address a provider hands out can be a front door that answers `301` and points at the real portal on another
+host. The client does not follow a redirect to a different host, so the handshake reports "handshake failed (301)". Use the address
+in the `Location` header (a plain request with no MAC shows it) instead.
+
+Status: Cindercast 0.1.3 has no fields for the serial number and device ID; adding optional "Serial number" and "Device ID" setup
+fields, sent as `sn`, `device_id` and `device_id2` on the handshake and `get_profile`, is proposed in a follow-up code change.
+
