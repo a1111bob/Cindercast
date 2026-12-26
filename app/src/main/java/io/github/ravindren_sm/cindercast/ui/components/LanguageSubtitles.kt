@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -131,6 +132,7 @@ private const val MINI_ID = "ls-mini"
 private const val MULTIVIEW_ID = "ls-multiview"
 const val TRACKS_ZOOM_ID = "tracks-zoom"
 const val TRACKS_FAVORITE_ID = "tracks-favorite"
+const val TRACKS_DIM_ID = "tracks-dim"
 private const val DONE_ID = "ls-done"
 
 /**
@@ -155,12 +157,13 @@ fun LanguageSubtitlesOverlay(
     onCycleZoom: (() -> Unit)? = null,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
+    onDimScreen: (() -> Unit)? = null,
 ) {
     LaunchedEffect(Unit) {
         withFrameNanos { }
         val first = audio.indexOfFirst { it.selected }.takeIf { it >= 0 }?.let(::audioRowId)
             ?: subtitles.indexOfFirst { it.selected }.takeIf { it >= 0 }?.let(::subtitleRowId)
-        memory.tryFocusFirst(first, SLEEP_ID, SPEED_ID, TRACKS_ZOOM_ID, TRACKS_FAVORITE_ID, MINI_ID, MULTIVIEW_ID, DONE_ID)
+        memory.tryFocusFirst(first, SLEEP_ID, SPEED_ID, TRACKS_ZOOM_ID, TRACKS_FAVORITE_ID, TRACKS_DIM_ID, MINI_ID, MULTIVIEW_ID, DONE_ID)
     }
 
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
@@ -185,59 +188,78 @@ fun LanguageSubtitlesOverlay(
                 ),
                 style = Tokens.Body, color = Tokens.TextSecondary, maxLines = 1,
             )
-            val hasActions = onOpenSleepTimer != null || onCycleSpeed != null || onCycleZoom != null || onToggleFavorite != null || onMinimizeToMiniPlayer != null || onOpenMultiView != null
+            val hasActions = onOpenSleepTimer != null || onCycleSpeed != null || onCycleZoom != null || onToggleFavorite != null || onDimScreen != null || onMinimizeToMiniPlayer != null || onOpenMultiView != null
             if (hasActions) {
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.S2), verticalAlignment = Alignment.CenterVertically) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.S2), verticalAlignment = Alignment.CenterVertically) {
                     onOpenSleepTimer?.let { openSleep ->
-                        OsFocusable(id = SLEEP_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = openSleep) { _ ->
-                            val lbl = sleepTimerLabel?.let { "Sleep: $it" } ?: "Sleep timer"
-                            Text(lbl, style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                        item(key = SLEEP_ID) {
+                            OsFocusable(id = SLEEP_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = openSleep) { _ ->
+                                val lbl = sleepTimerLabel?.let { "Sleep: $it" } ?: "Sleep timer"
+                                Text(lbl, style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                            }
                         }
                     }
                     onCycleSpeed?.let { cycle ->
-                        OsFocusable(id = SPEED_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = cycle) { _ ->
-                            val lbl = speedLabel?.let { "Speed: $it" } ?: "Speed"
-                            Text(lbl, style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                        item(key = SPEED_ID) {
+                            OsFocusable(id = SPEED_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = cycle) { _ ->
+                                val lbl = speedLabel?.let { "Speed: $it" } ?: "Speed"
+                                Text(lbl, style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                            }
                         }
                     }
                     onCycleZoom?.let { cycleZoom ->
-                        val label = zoomLabel ?: "Fit"
-                        OsFocusable(id = TRACKS_ZOOM_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = cycleZoom) { _ ->
-                            Text(
-                                "Zoom: $label",
-                                style = Tokens.Body,
-                                color = if (label != "Fit") Tokens.AccentPrimary else Tokens.TextPrimary,
-                                modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
-                            )
-                        }
-                    }
-                    onToggleFavorite?.let { toggleFav ->
-                        OsFocusable(id = TRACKS_FAVORITE_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = toggleFav) { _ ->
-                            Row(
-                                modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Spacing.S1),
-                            ) {
-                                OsHeartIcon(
-                                    tint = if (isFavorite) Tokens.StatusError else Tokens.TextSecondary,
-                                    size = 18.dp,
-                                )
+                        item(key = TRACKS_ZOOM_ID) {
+                            val label = zoomLabel ?: "Fit"
+                            OsFocusable(id = TRACKS_ZOOM_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = cycleZoom) { _ ->
                                 Text(
-                                    if (isFavorite) "Favorited" else "Favorite",
+                                    "Zoom: $label",
                                     style = Tokens.Body,
-                                    color = if (isFavorite) Tokens.StatusError else Tokens.TextPrimary,
+                                    color = if (label != "Fit") Tokens.AccentPrimary else Tokens.TextPrimary,
+                                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
                                 )
                             }
                         }
                     }
+                    onToggleFavorite?.let { toggleFav ->
+                        item(key = TRACKS_FAVORITE_ID) {
+                            OsFocusable(id = TRACKS_FAVORITE_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = toggleFav) { _ ->
+                                Row(
+                                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.S1),
+                                ) {
+                                    OsHeartIcon(
+                                        tint = if (isFavorite) Tokens.StatusError else Tokens.TextSecondary,
+                                        size = 18.dp,
+                                    )
+                                    Text(
+                                        if (isFavorite) "Favorited" else "Favorite",
+                                        style = Tokens.Body,
+                                        color = if (isFavorite) Tokens.StatusError else Tokens.TextPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     onMinimizeToMiniPlayer?.let { minimize ->
-                        OsFocusable(id = MINI_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = minimize) { _ ->
-                            Text("Mini-player", style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                        item(key = MINI_ID) {
+                            OsFocusable(id = MINI_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = minimize) { _ ->
+                                Text("Mini-player", style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                            }
                         }
                     }
                     onOpenMultiView?.let { openMv ->
-                        OsFocusable(id = MULTIVIEW_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = openMv) { _ ->
-                            Text("Multi-view", style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                        item(key = MULTIVIEW_ID) {
+                            OsFocusable(id = MULTIVIEW_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = openMv) { _ ->
+                                Text("Multi-view", style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                            }
+                        }
+                    }
+                    onDimScreen?.let { dim ->
+                        item(key = TRACKS_DIM_ID) {
+                            OsFocusable(id = TRACKS_DIM_ID, memory = memory, variant = FocusVariant.BUTTON, onSelect = dim) { _ ->
+                                Text("Audio-only", style = Tokens.Body, color = Tokens.TextPrimary, modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1))
+                            }
                         }
                     }
                 }

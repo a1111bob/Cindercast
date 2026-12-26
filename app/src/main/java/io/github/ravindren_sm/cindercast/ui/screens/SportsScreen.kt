@@ -178,7 +178,7 @@ fun SportsScreen(
     Row(
         modifier.fillMaxSize()
             // Down from the tab bar lands on the rail entry being shown.
-            .enterAt(memory, setOf(FocusDirection.Down)) { sportsRailFocusId(state.selected) }
+            .enterAt(memory, setOf(FocusDirection.Down, FocusDirection.Right)) { sportsRailFocusId(state.selected) }
             .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
         horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
     ) {

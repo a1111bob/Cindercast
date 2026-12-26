@@ -292,12 +292,19 @@ class EpisodeNavigationUiTest {
         rule.onNodeWithText("Season 2").assertIsDisplayed()
 
         // Go back to Home and click the partially watched movie tile -> opens VodPlayerScreen directly.
+        // Wait for Home's tilesFresh focus restore onto continueFocusId(0) before moving focus to tile 1.
         rule.runOnUiThread { backDispatcher!!.onBackPressed() }
         rule.waitUntil(5_000) {
-            rule.onAllNodesWithText("Solaris").fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithText("Solaris").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithTag(continueFocusId(0)).fetchSemanticsNodes()
+                    .any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false } }
         }
-        rule.onNodeWithTag(continueFocusId(1)).requestFocus()
         rule.waitForIdle()
+        rule.onNodeWithTag(continueFocusId(1)).requestFocus()
+        rule.waitUntil(3_000) {
+            rule.onAllNodesWithTag(continueFocusId(1)).fetchSemanticsNodes()
+                .any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false } }
+        }
         rule.onNodeWithTag(continueFocusId(1)).performKeyInput { pressKey(Key.DirectionCenter) }
         rule.waitUntil(5_000) {
             rule.onAllNodesWithTag(PLAYER_SURFACE_ID).fetchSemanticsNodes().isNotEmpty()

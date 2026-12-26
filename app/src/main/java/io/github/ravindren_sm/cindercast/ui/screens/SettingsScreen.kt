@@ -24,7 +24,16 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
+import io.github.ravindren_sm.cindercast.data.AppearanceSettings
+import io.github.ravindren_sm.cindercast.data.ClockWeatherPlacement
+import io.github.ravindren_sm.cindercast.data.FontPreset
+import io.github.ravindren_sm.cindercast.data.HomeLayout
+import io.github.ravindren_sm.cindercast.data.IdleTimeoutPreset
 import io.github.ravindren_sm.cindercast.data.IndexStatus
+import io.github.ravindren_sm.cindercast.data.NavLayout
+import io.github.ravindren_sm.cindercast.data.StylePreset
+import io.github.ravindren_sm.cindercast.data.TextScalePreset
+import io.github.ravindren_sm.cindercast.data.ThemePreset
 import io.github.ravindren_sm.cindercast.ui.components.Choice
 import io.github.ravindren_sm.cindercast.ui.components.ChoicePicker
 import io.github.ravindren_sm.cindercast.ui.components.FocusVariant
@@ -92,6 +101,18 @@ class SettingsModel(
     val updateDownloading: Boolean = false,
     val updateDownloadProgress: String? = null,
     val updateInstallMessage: String? = null,
+    val appearance: AppearanceSettings = AppearanceSettings.DEFAULT,
+    val onSelectStylePreset: (StylePreset) -> Unit = {},
+    val onSelectNavLayout: (NavLayout) -> Unit = {},
+    val onSelectHomeLayout: (HomeLayout) -> Unit = {},
+    val onSelectThemePreset: (ThemePreset) -> Unit = {},
+    val onSelectFontPreset: (FontPreset) -> Unit = {},
+    val onSelectTextScale: (TextScalePreset) -> Unit = {},
+    val onSelectClockWeatherPlacement: (ClockWeatherPlacement) -> Unit = {},
+    val onEditWeatherLocation: () -> Unit = {},
+    val onToggleWeatherUnit: () -> Unit = {},
+    val onSelectIdleTimeout: (IdleTimeoutPreset) -> Unit = {},
+    val onTogglePosterMoodWash: () -> Unit = {},
 )
 
 /** The action shown while a row is at work. Never empty: a row without an action is plain text, and the focus on it would be lost. */
@@ -108,11 +129,12 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
     var selectedSection by remember { mutableIntStateOf(0) }
     var confirming: Row_? by remember { mutableStateOf(null) }
     var ratingPicker by remember { mutableStateOf(false) }
+    var appearancePicker by remember { mutableStateOf<AppearancePickerKind?>(null) }
     var diagnosticsOpen by remember { mutableStateOf(false) }
     var confirmingId: String? by remember { mutableStateOf(null) }
     var inDetailPane by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = inDetailPane && !ratingPicker && !diagnosticsOpen && confirming == null) {
+    BackHandler(enabled = inDetailPane && !ratingPicker && appearancePicker == null && !diagnosticsOpen && confirming == null) {
         memory.tryFocus(settingRailFocusId(selectedSection))
     }
     val indexValue = when {
@@ -189,6 +211,23 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
             Row_("Export encrypted backup", model.backupSummary, "Export…", run = model.onExportBackup),
             Row_("Restore from backup", "Restore profiles, favorites, watch history, and settings", "Restore…", run = model.onRestoreBackup),
         ),
+        "Appearance" to listOf(
+            Row_(
+                "Style preset",
+                model.appearance.activePreset()?.label ?: "Custom",
+                "Change",
+            ) { appearancePicker = AppearancePickerKind.PRESET },
+            Row_("Navigation layout", model.appearance.navLayout.label, "Change") { appearancePicker = AppearancePickerKind.NAV_LAYOUT },
+            Row_("Home layout", model.appearance.homeLayout.label, "Change") { appearancePicker = AppearancePickerKind.HOME_LAYOUT },
+            Row_("Color theme", model.appearance.theme.label, "Change") { appearancePicker = AppearancePickerKind.THEME },
+            Row_("Font", model.appearance.font.label, "Change") { appearancePicker = AppearancePickerKind.FONT },
+            Row_("Text size", model.appearance.textScale.label, "Change") { appearancePicker = AppearancePickerKind.TEXT_SCALE },
+            Row_("Poster mood wash", if (model.appearance.posterMoodWash) "On" else "Off", if (model.appearance.posterMoodWash) "Turn off" else "Turn on", run = model.onTogglePosterMoodWash),
+            Row_("Clock & weather", model.appearance.clockWeatherPlacement.label, "Change") { appearancePicker = AppearancePickerKind.CLOCK_WEATHER },
+            Row_("Weather location", model.appearance.weatherLocation.ifBlank { "Not set" }, if (model.appearance.weatherLocation.isBlank()) "Set…" else "Change…", run = model.onEditWeatherLocation),
+            Row_("Temperature unit", if (model.appearance.weatherUnitFahrenheit) "Fahrenheit (°F)" else "Celsius (°C)", "Switch", run = model.onToggleWeatherUnit),
+            Row_("Ambient idle screen", model.appearance.idleTimeout.label, "Change") { appearancePicker = AppearancePickerKind.IDLE_TIMEOUT },
+        ),
         "About" to buildList {
             add(Row_("Current version", model.version.ifEmpty { "0.1.3" }, "", run = {}))
             add(Row_("GitHub", "github.com/ravindren-sm/Cindercast", "", run = {}))
@@ -222,7 +261,7 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
     Box(modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxSize()
-                .enterAt(memory, setOf(FocusDirection.Down)) { settingRailFocusId(selectedSection) }
+                .enterAt(memory, setOf(FocusDirection.Down, FocusDirection.Right)) { settingRailFocusId(selectedSection) }
                 .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
             horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
         ) {
@@ -301,6 +340,99 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
                 memory = memory, returnFocusId = confirmingId, onToggle = { id -> model.onSetMinRating(id.toDoubleOrNull()) }, onClose = { ratingPicker = false },
             )
         }
+        appearancePicker?.let { kind ->
+            val a = model.appearance
+            when (kind) {
+                AppearancePickerKind.PRESET -> ChoicePicker(
+                    "Style preset",
+                    StylePreset.entries.map { Choice(it.name, it.label) },
+                    setOfNotNull(a.activePreset()?.name),
+                    multi = false,
+                    note = "Switches navigation layout, Home layout, color theme, font, weather placement, and poster mood wash together.",
+                    memory = memory,
+                    returnFocusId = confirmingId,
+                    onToggle = { id -> StylePreset.entries.firstOrNull { it.name == id }?.let(model.onSelectStylePreset) },
+                    onClose = { appearancePicker = null },
+                )
+                AppearancePickerKind.NAV_LAYOUT -> ChoicePicker(
+                    "Navigation layout",
+                    NavLayout.entries.map { Choice(it.name, it.label) },
+                    setOf(a.navLayout.name),
+                    multi = false,
+                    note = null,
+                    memory = memory,
+                    returnFocusId = confirmingId,
+                    onToggle = { id -> NavLayout.entries.firstOrNull { it.name == id }?.let(model.onSelectNavLayout) },
+                    onClose = { appearancePicker = null },
+                )
+                AppearancePickerKind.HOME_LAYOUT -> ChoicePicker(
+                    "Home layout",
+                    HomeLayout.entries.map { Choice(it.name, it.label) },
+                    setOf(a.homeLayout.name),
+                    multi = false,
+                    note = "Mantle spotlight seats the shelves lower for high-mounted TVs.",
+                    memory = memory,
+                    returnFocusId = confirmingId,
+                    onToggle = { id -> HomeLayout.entries.firstOrNull { it.name == id }?.let(model.onSelectHomeLayout) },
+                    onClose = { appearancePicker = null },
+                )
+                AppearancePickerKind.THEME -> ChoicePicker(
+                    "Color theme",
+                    ThemePreset.entries.map { Choice(it.name, it.label) },
+                    setOf(a.theme.name),
+                    multi = false,
+                    note = "Warmer palettes reduce eye strain and glare in dark rooms.",
+                    memory = memory,
+                    returnFocusId = confirmingId,
+                    onToggle = { id -> ThemePreset.entries.firstOrNull { it.name == id }?.let(model.onSelectThemePreset) },
+                    onClose = { appearancePicker = null },
+                )
+                AppearancePickerKind.FONT -> ChoicePicker(
+                    "Font",
+                    FontPreset.entries.map { Choice(it.name, it.label) },
+                    setOf(a.font.name),
+                    multi = false,
+                    note = null,
+                    memory = memory,
+                    returnFocusId = confirmingId,
+                    onToggle = { id -> FontPreset.entries.firstOrNull { it.name == id }?.let(model.onSelectFontPreset) },
+                    onClose = { appearancePicker = null },
+                )
+                AppearancePickerKind.TEXT_SCALE -> ChoicePicker(
+                    "Text size",
+                    TextScalePreset.entries.map { Choice(it.name, it.label) },
+                    setOf(a.textScale.name),
+                    multi = false,
+                    note = null,
+                    memory = memory,
+                    returnFocusId = confirmingId,
+                    onToggle = { id -> TextScalePreset.entries.firstOrNull { it.name == id }?.let(model.onSelectTextScale) },
+                    onClose = { appearancePicker = null },
+                )
+                AppearancePickerKind.CLOCK_WEATHER -> ChoicePicker(
+                    "Clock & weather placement",
+                    ClockWeatherPlacement.entries.map { Choice(it.name, it.label) },
+                    setOf(a.clockWeatherPlacement.name),
+                    multi = false,
+                    note = null,
+                    memory = memory,
+                    returnFocusId = confirmingId,
+                    onToggle = { id -> ClockWeatherPlacement.entries.firstOrNull { it.name == id }?.let(model.onSelectClockWeatherPlacement) },
+                    onClose = { appearancePicker = null },
+                )
+                AppearancePickerKind.IDLE_TIMEOUT -> ChoicePicker(
+                    "Ambient idle screen",
+                    IdleTimeoutPreset.entries.map { Choice(it.name, it.label) },
+                    setOf(a.idleTimeout.name),
+                    multi = false,
+                    note = "Shows a calm clock and live weather after inactivity on Home. Any key wakes it immediately.",
+                    memory = memory,
+                    returnFocusId = confirmingId,
+                    onToggle = { id -> IdleTimeoutPreset.entries.firstOrNull { it.name == id }?.let(model.onSelectIdleTimeout) },
+                    onClose = { appearancePicker = null },
+                )
+            }
+        }
         confirming?.let { row ->
             ChoicePicker(
                 row.confirm ?: "", listOf(Choice("yes", "Yes, ${row.action.lowercase()}"), Choice("no", "Cancel")), emptySet(), multi = false, note = null,
@@ -309,6 +441,10 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
             )
         }
     }
+}
+
+private enum class AppearancePickerKind {
+    PRESET, NAV_LAYOUT, HOME_LAYOUT, THEME, FONT, TEXT_SCALE, CLOCK_WEATHER, IDLE_TIMEOUT
 }
 
 private fun tagSummary(s: io.github.ravindren_sm.cindercast.data.tmdb.TaggerStatus): String = when {

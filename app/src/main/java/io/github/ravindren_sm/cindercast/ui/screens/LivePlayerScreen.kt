@@ -15,6 +15,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -92,6 +93,9 @@ import io.github.ravindren_sm.cindercast.data.ZapResult
 import io.github.ravindren_sm.cindercast.provider.EpgProgramme
 import io.github.ravindren_sm.cindercast.provider.LiveChannel
 import io.github.ravindren_sm.cindercast.provider.PortalText
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.Color
+import io.github.ravindren_sm.cindercast.ui.components.OsAudioWaveIcon
 import io.github.ravindren_sm.cindercast.ui.components.FocusVariant
 import io.github.ravindren_sm.cindercast.ui.components.LanguageSubtitlesOverlay
 import io.github.ravindren_sm.cindercast.ui.components.LiveInfoBanner
@@ -117,6 +121,7 @@ import okhttp3.OkHttpClient
 /** Focus ids of the player screen. The surface holds focus while playing; the retry button on an error. */
 const val PLAYER_SURFACE_ID = "player-surface"
 const val PLAYER_RETRY_ID = "player-retry"
+const val LIVE_DIM_OVERLAY_TAG = "live-dim-overlay"
 
 /**
  * One HTTP client for every player, so opening and closing players does not leave idle connection pools and threads behind.
@@ -328,6 +333,7 @@ fun LivePlayerScreen(
     var overlayTick by remember { mutableIntStateOf(0) }
     var overlayVisible by remember { mutableStateOf(true) }
     var paused by remember { mutableStateOf(claimed?.isPaused ?: false) }
+    var audioOnlyDim by remember { mutableStateOf(false) }
     // Mutually exclusive overlays (mini channel list, audio/subtitles, quality picker, sleep timer).
     var overlay: PlayerOverlay by remember { mutableStateOf(PlayerOverlay.None) }
     // The row Select would switch to in the mini channel list (kept by the surface, not by focus).
@@ -751,6 +757,7 @@ fun LivePlayerScreen(
 
     // Focus: the surface while playing (so keys reach it), the retry button on an error.
     LaunchedEffect(playbackState is LivePlaybackState.Failed) {
+        if (playbackState is LivePlaybackState.Failed) audioOnlyDim = false
         withFrameNanos { }
         memory.tryFocus(if (playbackState is LivePlaybackState.Failed) PLAYER_RETRY_ID else PLAYER_SURFACE_ID)
     }
@@ -761,7 +768,9 @@ fun LivePlayerScreen(
         overlay = PlayerOverlay.None
         if (wasDrawer) scope.launch { withFrameNanos { }; memory.tryFocus(PLAYER_SURFACE_ID) }
     }
-    BackHandler(enabled = overlay != PlayerOverlay.None) { closeOverlay() }
+    BackHandler(enabled = overlay != PlayerOverlay.None || audioOnlyDim) {
+        if (overlay != PlayerOverlay.None) closeOverlay() else audioOnlyDim = false
+    }
 
     val requester = remember { memory.requesterFor(PLAYER_SURFACE_ID) }
     DisposableEffect(Unit) { memory.retain(PLAYER_SURFACE_ID, requester); onDispose { memory.release(PLAYER_SURFACE_ID) } }
@@ -812,6 +821,30 @@ fun LivePlayerScreen(
                         if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
                     }
                     PlayerOverlay.None -> {
+                        if (audioOnlyDim) {
+                            when (e.key) {
+                                Key.Back -> { if (e.type == KeyEventType.KeyUp) audioOnlyDim = false; return@onKeyEvent true }
+                                Key.Enter, Key.NumPadEnter, Key.DirectionCenter, Key.D -> {
+                                    if (e.type == KeyEventType.KeyDown) audioOnlyDim = false
+                                    return@onKeyEvent true
+                                }
+                                Key.DirectionUp, Key.ChannelUp, Key.RightBracket -> {
+                                    if (e.type == KeyEventType.KeyDown) zap(forward = true)
+                                    return@onKeyEvent true
+                                }
+                                Key.DirectionDown, Key.ChannelDown, Key.LeftBracket -> {
+                                    if (e.type == KeyEventType.KeyDown) zap(forward = false)
+                                    return@onKeyEvent true
+                                }
+                                Key.MediaPlayPause, Key.P -> {
+                                    if (e.type == KeyEventType.KeyDown) player.playWhenReady = !player.playWhenReady
+                                    return@onKeyEvent true
+                                }
+                                Key.MediaPlay -> { if (e.type == KeyEventType.KeyDown) player.playWhenReady = true; return@onKeyEvent true }
+                                Key.MediaPause -> { if (e.type == KeyEventType.KeyDown) player.playWhenReady = false; return@onKeyEvent true }
+                                else -> return@onKeyEvent true
+                            }
+                        }
                         if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
                     }
                 }
@@ -819,6 +852,7 @@ fun LivePlayerScreen(
                 val digit = digitOf(e.key)
                 when {
                     e.key == Key.Menu || e.key == Key.Captions || e.key == Key.L -> { overlay = PlayerOverlay.Tracks; true }
+                    e.key == Key.D -> { audioOnlyDim = true; true }
                     e.key == Key.S -> { overlay = PlayerOverlay.SleepTimer; true }
                     e.key == Key.M && onOpenMultiView != null && channel != null -> { onOpenMultiView(channel); true }
                     (e.key == Key.N || e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_WINDOW) && miniPlayer != null && onMinimizeToMiniPlayer != null && channel != null -> {
@@ -1003,12 +1037,87 @@ fun LivePlayerScreen(
                     closeOverlay()
                     onOpenMultiView(channel)
                 }) else null,
+                onDimScreen = {
+                    closeOverlay()
+                    audioOnlyDim = true
+                },
             )
             PlayerOverlay.SleepTimer -> SleepTimerOverlay(
                 controller = activeSleepTimer,
                 memory = memory,
                 onClose = ::closeOverlay,
             )
+        }
+
+        if (audioOnlyDim && overlay == PlayerOverlay.None) {
+            var driftStep by remember { mutableIntStateOf(0) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    delay(60_000L)
+                    driftStep = (driftStep + 1) % 4
+                }
+            }
+            val driftX = when (driftStep) { 1 -> 14.dp; 2 -> (-10).dp; 3 -> 8.dp; else -> 0.dp }
+            val driftY = when (driftStep) { 1 -> (-10).dp; 2 -> 12.dp; 3 -> 6.dp; else -> 0.dp }
+            Box(
+                modifier = Modifier
+                    .testTag(LIVE_DIM_OVERLAY_TAG)
+                    .fillMaxSize()
+                    .background(Color(0xFF050505)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier.offset(x = driftX, y = driftY),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(Spacing.S2),
+                ) {
+                    Text(
+                        channel?.let { PortalText.decodeEntities(it.name) }.orEmpty(),
+                        style = Tokens.TitleMedium,
+                        color = Color(0xFF9C968E),
+                        maxLines = 1,
+                    )
+                    currentProgName?.let { prog ->
+                        Text(
+                            PortalText.decodeEntities(prog),
+                            style = Tokens.BodyLarge,
+                            color = Color(0xFF78736C),
+                            maxLines = 1,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.S2),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (paused) "Paused" else "Live audio",
+                            style = Tokens.Body,
+                            color = Color(0xFF78736C),
+                        )
+                        Text(
+                            "Screen dimmed",
+                            style = Tokens.Body,
+                            color = Color(0xFF605B55),
+                        )
+                    }
+                    OsAudioWaveIcon(tint = Color(0xFF8C857B), size = 34.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.S3),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Select to restore picture",
+                            style = Tokens.Body,
+                            color = Color(0xFF605B55),
+                        )
+                        Text(
+                            "Up / Down changes channel",
+                            style = Tokens.Body,
+                            color = Color(0xFF605B55),
+                        )
+                    }
+                }
+            }
         }
     }
 }

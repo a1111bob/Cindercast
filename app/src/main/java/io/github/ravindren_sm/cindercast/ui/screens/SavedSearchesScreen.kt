@@ -87,7 +87,7 @@ fun SavedSearchesScreen(
 
     Box(modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxSize().enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down)) { savedRailFocusId(searches.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)).takeIf { searches.isNotEmpty() } ?: SAVED_NEW_ID }
+            Modifier.fillMaxSize().enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down, androidx.compose.ui.focus.FocusDirection.Right)) { savedRailFocusId(searches.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)).takeIf { searches.isNotEmpty() } ?: SAVED_NEW_ID }
                 .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
             horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
         ) {

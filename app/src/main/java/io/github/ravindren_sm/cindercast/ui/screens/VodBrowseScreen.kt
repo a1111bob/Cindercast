@@ -290,7 +290,7 @@ fun VodBrowseScreen(
     Box(modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxSize()
-                .enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down)) { categoryFocusId(selectedVisibleIdx) }
+                .enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down, androidx.compose.ui.focus.FocusDirection.Right)) { categoryFocusId(selectedVisibleIdx) }
                 .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
             horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
         ) {

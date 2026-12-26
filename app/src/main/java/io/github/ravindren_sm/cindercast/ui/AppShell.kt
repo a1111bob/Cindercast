@@ -114,6 +114,7 @@ import io.github.ravindren_sm.cindercast.profiles.RoomHistoryRecorder
 import io.github.ravindren_sm.cindercast.profiles.db.CindercastDb
 import io.github.ravindren_sm.cindercast.provider.VodItem
 import io.github.ravindren_sm.cindercast.ui.screens.HomeScreen
+import io.github.ravindren_sm.cindercast.ui.screens.HomeSportCard
 import io.github.ravindren_sm.cindercast.ui.screens.TileAction
 import kotlinx.coroutines.launch
 import io.github.ravindren_sm.cindercast.ui.screens.doorFocusId
@@ -164,6 +165,22 @@ import io.github.ravindren_sm.cindercast.ui.components.BackupDialogMode
 import io.github.ravindren_sm.cindercast.ui.components.CornerMiniPlayer
 import io.github.ravindren_sm.cindercast.ui.components.MINI_PLAYER_EXPAND_ID
 import io.github.ravindren_sm.cindercast.ui.components.ReminderToastOverlay
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import io.github.ravindren_sm.cindercast.data.AppearanceSettings
+import io.github.ravindren_sm.cindercast.data.AppearanceStore
+import io.github.ravindren_sm.cindercast.data.ClockWeatherPlacement
+import io.github.ravindren_sm.cindercast.data.NavLayout
+import io.github.ravindren_sm.cindercast.data.WeatherService
+import io.github.ravindren_sm.cindercast.data.WeatherSnapshot
+import io.github.ravindren_sm.cindercast.ui.components.AmbientIdleOverlay
+import io.github.ravindren_sm.cindercast.ui.components.ClockWeatherTopRight
+import io.github.ravindren_sm.cindercast.ui.components.LeftNavRail
+import io.github.ravindren_sm.cindercast.ui.focus.LocalLeftRailTabId
+import io.github.ravindren_sm.cindercast.ui.theme.CindercastTheme
 import io.github.ravindren_sm.cindercast.data.ApkInstaller
 import io.github.ravindren_sm.cindercast.data.BackupCodec
 import io.github.ravindren_sm.cindercast.data.BackupPayload
@@ -384,6 +401,19 @@ fun AppShell(
     var multiViewChannels: List<LiveChannel> by remember(portalEpoch) { mutableStateOf(emptyList()) }
     var liveFallbackCandidates: List<LiveChannel> by remember(portalEpoch) { mutableStateOf(emptyList()) }
     var liveFallbackSameEvent: Boolean by remember(portalEpoch) { mutableStateOf(false) }
+    val appearanceStore = remember(appContext) { AppearanceStore(appContext) }
+    var appearance by remember { mutableStateOf(appearanceStore.load()) }
+    val weatherService = remember(appContext) { WeatherService(appContext) }
+    var weather by remember { mutableStateOf(weatherService.cached(appearance.weatherLocation, appearance.weatherUnitFahrenheit)) }
+    var weatherDialogOpen by remember { mutableStateOf(false) }
+    val lastInteractionAt = remember { java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis()) }
+    var ambientIdle by remember { mutableStateOf(false) }
+    fun updateAppearance(next: AppearanceSettings) {
+        appearance = next
+        appearanceStore.save(next)
+        lastInteractionAt.set(System.currentTimeMillis())
+        ambientIdle = false
+    }
     var catchUpTarget: PlayTarget? by remember(portalEpoch) { mutableStateOf(null) }
     var reminders by remember { mutableStateOf<List<SportsReminderEntity>>(emptyList()) }
     var dueReminder by remember { mutableStateOf<SportsReminderEntity?>(null) }
@@ -1018,9 +1048,82 @@ fun AppShell(
     }
 
     val topTab: Route? = stack.frames.lastOrNull { it.route.isTab }?.route
+    val isFullScreenRoute = stack.current.route in setOf(Route.SETUP, Route.LIVE_PLAYER, Route.VOD_PLAYER, Route.MULTI_VIEW)
+    val usesLeftRail = appearance.navLayout != NavLayout.TOP_BAR
 
-    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(Tokens.BgCanvas)) {
-    Column(Modifier.fillMaxSize()) {
+    // Refresh weather every 30 min when a location is configured and not in a full-screen player.
+    LaunchedEffect(appearance.weatherLocation, appearance.weatherUnitFahrenheit, isFullScreenRoute) {
+        val loc = appearance.weatherLocation.trim()
+        if (loc.isEmpty()) {
+            weather = null
+            return@LaunchedEffect
+        }
+        weather = weatherService.cached(loc, appearance.weatherUnitFahrenheit)
+        if (isFullScreenRoute) return@LaunchedEffect
+        while (true) {
+            val fresh = withContext(Dispatchers.IO) { weatherService.loadCurrent(loc, appearance.weatherUnitFahrenheit) }
+            if (fresh != null) weather = fresh
+            delay(WeatherService.CACHE_TTL_MS)
+        }
+    }
+
+    // Gentle Ambient Idle Weather View after inactivity on Home.
+    val anyOverlayOpen = pickerOpen || exitConfirmOpen || tagKeyDialog || weatherDialogOpen || backupDialogMode != null || profileOverlay != ProfileOverlay.Closed
+    LaunchedEffect(stack.current.route, appearance.idleTimeout, anyOverlayOpen) {
+        val timeout = appearance.idleTimeout.millis
+        if (timeout <= 0L || stack.current.route != Route.HOME || anyOverlayOpen) {
+            ambientIdle = false
+            return@LaunchedEffect
+        }
+        ambientIdle = false
+        lastInteractionAt.set(System.currentTimeMillis())
+        while (true) {
+            val remaining = (lastInteractionAt.get() + timeout) - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                if (!ambientIdle) ambientIdle = true
+                withContext(Dispatchers.IO) { delay(1_000L) }
+            } else {
+                withContext(Dispatchers.IO) { delay(remaining) }
+            }
+        }
+    }
+
+    val leftRailActiveTabId = if (usesLeftRail && !isFullScreenRoute) topTab?.let(::tabFocusId) else null
+    CindercastTheme(appearance = appearance) {
+    CompositionLocalProvider(LocalLeftRailTabId provides leftRailActiveTabId) {
+    androidx.compose.foundation.layout.Box(
+        Modifier
+            .fillMaxSize()
+            .background(Tokens.BgCanvas)
+            .onPreviewKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown) {
+                    lastInteractionAt.set(System.currentTimeMillis())
+                    if (ambientIdle) {
+                        ambientIdle = false
+                        return@onPreviewKeyEvent true
+                    }
+                } else if (ambientIdle && e.type == KeyEventType.KeyUp) {
+                    return@onPreviewKeyEvent true
+                }
+                false
+            },
+    ) {
+    androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
+        if (usesLeftRail && !isFullScreenRoute) {
+            LeftNavRail(
+                activeTab = topTab,
+                layout = appearance.navLayout,
+                clockWeatherPlacement = appearance.clockWeatherPlacement,
+                weather = weather,
+                memory = memory,
+                onSelectTab = { tab ->
+                    if (tab == Route.SETTINGS && isKids) withPin("Enter the PIN to open Settings") { stack = stack.resetToTab(tab) }
+                    else stack = stack.resetToTab(tab)
+                },
+                tabs = KidsRoutes.tabs(isKids),
+            )
+        }
+    Column(Modifier.weight(1f).fillMaxHeight()) {
         if (stack.current.route == Route.SETUP) {
             SetupScreen(
                 store = store,
@@ -1172,16 +1275,20 @@ fun AppShell(
                 sleepTimer = sleepTimer,
             )
         } else {
-            TopNavBar(
-                activeTab = topTab,
-                memory = memory,
-                onSelectTab = { tab ->
-                    // A Kids profile needs the PIN to reach Settings (where profiles and the PIN live).
-                    if (tab == Route.SETTINGS && isKids) withPin("Enter the PIN to open Settings") { stack = stack.resetToTab(tab) }
-                    else stack = stack.resetToTab(tab)
-                },
-                tabs = KidsRoutes.tabs(isKids),
-            )
+            if (!usesLeftRail) {
+                TopNavBar(
+                    activeTab = topTab,
+                    memory = memory,
+                    onSelectTab = { tab ->
+                        // A Kids profile needs the PIN to reach Settings (where profiles and the PIN live).
+                        if (tab == Route.SETTINGS && isKids) withPin("Enter the PIN to open Settings") { stack = stack.resetToTab(tab) }
+                        else stack = stack.resetToTab(tab)
+                    },
+                    tabs = KidsRoutes.tabs(isKids),
+                    weather = weather,
+                    showClockWeather = appearance.clockWeatherPlacement != ClockWeatherPlacement.OFF,
+                )
+            }
             androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxSize()) {
             if (stack.current.route == Route.HOME) { ScreenPart {
                 fun openShowForTile(tile: ContinueTile, focusId: String? = memory.focusedId) {
@@ -1230,6 +1337,78 @@ fun AppShell(
                         kind = tile.kind, titleId = tile.titleId, subtitle = tile.subtitle, posterUri = tile.posterUri, historyTitle = tile.title,
                     )
                     openVodPlayer(mapOf("play" to "history"), returnFocusId = focusId)
+                }
+                val homeLiveSports = remember(
+                    sportsState.games.listings,
+                    sportsState.games.finishedAt,
+                    sportsState.teamChannels,
+                    hiddenLiveIds,
+                    isKids,
+                ) {
+                    if (isKids) emptyList()
+                    else {
+                        val now = nowSecProvider()
+                        val liveGames = sportsState.games.current(now)
+                            .filter { it.game && it.live && it.channel.id !in hiddenLiveIds }
+                        val regionPrefix = Regex("^[A-Za-z]{2,4}\\s*[|:]\\s*")
+                        fun cleanNetwork(raw: String): String {
+                            val d = io.github.ravindren_sm.cindercast.data.ChannelNames
+                                .parse(PortalText.decodeEntities(raw)).display
+                            return regionPrefix.replace(d, "").trim().ifEmpty { d }
+                        }
+                        buildList {
+                            for ((league, list) in liveGames.groupBy { it.league }) {
+                                if (league == io.github.ravindren_sm.cindercast.data.League.NFL) {
+                                    for (g in io.github.ravindren_sm.cindercast.data.GameGroups.group(list)) {
+                                        val own = sportsState.teamChannels.filter { c ->
+                                            c.id !in hiddenLiveIds &&
+                                                io.github.ravindren_sm.cindercast.data.SportsLogic.teamsIn(c.name).any { it in g.teams } &&
+                                                g.feeds.none { it.channel.id == c.id }
+                                        }
+                                        val channels = g.feeds.map { it.channel } + own
+                                        if (channels.isEmpty()) continue
+                                        val net = cleanNetwork(channels.first().name)
+                                        val start = g.startSec
+                                        val stop = g.stopSec
+                                        val prog = if (stop > start && start > 0L) {
+                                            ((now - start).toFloat() / (stop - start)).coerceIn(0f, 1f)
+                                        } else 0.5f
+                                        add(
+                                            HomeSportCard(
+                                                key = "nfl:${g.key}",
+                                                title = g.title,
+                                                networkBadge = net,
+                                                leagueLabel = league.label,
+                                                progress = prog,
+                                                channels = channels,
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    for ((norm, feeds) in list.groupBy { SearchRanking.normalize(it.programme?.name.orEmpty()) }) {
+                                        val first = feeds.firstOrNull() ?: continue
+                                        val channels = feeds.map { it.channel }
+                                        val net = cleanNetwork(channels.first().name)
+                                        val p = first.programme
+                                        val prog = if (p != null && p.stopSec > p.startSec) {
+                                            ((now - p.startSec).toFloat() / (p.stopSec - p.startSec)).coerceIn(0f, 1f)
+                                        } else 0.5f
+                                        val title = PortalText.decodeEntities(p?.name.orEmpty().ifBlank { net })
+                                        add(
+                                            HomeSportCard(
+                                                key = "${league.name}:$norm",
+                                                title = title,
+                                                networkBadge = net,
+                                                leagueLabel = league.label,
+                                                progress = prog,
+                                                channels = channels,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }.take(10)
+                    }
                 }
                 HomeScreen(
                     continueTiles = continueTiles, recentTiles = recentTiles, portalUrl = portalUrl, memory = memory,
@@ -1313,6 +1492,23 @@ fun AppShell(
                         favPlayer = PagedChannels.fixed(list)
                         openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "home"))
                     },
+                    onOpenFavoriteChannelGroup = { group, groups, i ->
+                        liveFallbackCandidates = group.feeds
+                        liveFallbackSameEvent = false
+                        favPlayer = PagedChannels.fixed(groups.map { it.best })
+                        openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "home"))
+                    },
+                    healthRegistry = healthRegistry,
+                    guideLoader = guideLoader,
+                    liveSports = homeLiveSports,
+                    onOpenLiveSport = { list, i ->
+                        liveFallbackCandidates = list
+                        liveFallbackSameEvent = true
+                        favPlayer = PagedChannels.fixed(list)
+                        openLivePlayer(mapOf("item" to "$i", "src" to "fav", "from" to "homesport"))
+                    },
+                    homeLayout = appearance.homeLayout,
+                    posterMoodWash = appearance.posterMoodWash,
                 )
             } } else if (stack.current.route == Route.MOVIES || stack.current.route == Route.SHOWS) { ScreenPart {
                 val browse = if (stack.current.route == Route.SHOWS) showsState else moviesState
@@ -1369,8 +1565,8 @@ fun AppShell(
                             openVodPlayer(stack.current.params)
                         }
                     },
-                    // Down from the tab bar comes back to Play, not to whichever button sits under the tab.
-                    modifier = Modifier.enterAt(memory, setOf(FocusDirection.Down)) { DETAIL_PLAY_ID },
+                    // Down or Right from the nav rail/bar comes back to Play, not to whichever button sits under the tab.
+                    modifier = Modifier.enterAt(memory, setOf(FocusDirection.Down, FocusDirection.Right)) { DETAIL_PLAY_ID },
                 )
             } } else if (stack.current.route == Route.SHOW_DETAIL) { ScreenPart {
                 val detail = showDetail
@@ -1418,7 +1614,7 @@ fun AppShell(
                             detail.playTarget = target
                             openVodPlayer(mapOf("play" to "episode"), returnFocusId = returnFocusId)
                         },
-                        modifier = Modifier.enterAt(memory, setOf(FocusDirection.Down)) { detail.primaryButtonId },
+                        modifier = Modifier.enterAt(memory, setOf(FocusDirection.Down, FocusDirection.Right)) { detail.primaryButtonId },
                     )
                 }
             } } else if (stack.current.route == Route.FAVORITES) { ScreenPart {
@@ -1568,6 +1764,18 @@ fun AppShell(
                     updateDownloading = updateDownloading,
                     updateDownloadProgress = updateDownloadProgress,
                     updateInstallMessage = updateInstallMessage,
+                    appearance = appearance,
+                    onSelectStylePreset = { preset -> updateAppearance(appearance.withPreset(preset)) },
+                    onSelectNavLayout = { layout -> updateAppearance(appearance.copy(navLayout = layout)) },
+                    onSelectHomeLayout = { layout -> updateAppearance(appearance.copy(homeLayout = layout)) },
+                    onSelectThemePreset = { theme -> updateAppearance(appearance.copy(theme = theme)) },
+                    onSelectFontPreset = { font -> updateAppearance(appearance.copy(font = font)) },
+                    onSelectTextScale = { scale -> updateAppearance(appearance.copy(textScale = scale)) },
+                    onSelectClockWeatherPlacement = { placement -> updateAppearance(appearance.copy(clockWeatherPlacement = placement)) },
+                    onEditWeatherLocation = { weatherDialogOpen = true },
+                    onToggleWeatherUnit = { updateAppearance(appearance.copy(weatherUnitFahrenheit = !appearance.weatherUnitFahrenheit)) },
+                    onSelectIdleTimeout = { timeout -> updateAppearance(appearance.copy(idleTimeout = timeout)) },
+                    onTogglePosterMoodWash = { updateAppearance(appearance.copy(posterMoodWash = !appearance.posterMoodWash)) },
                 )
             } } else if (stack.current.route == Route.SPORTS) { ScreenPart {
                 // The groups the viewer may see (the same set the TV Guide offers), and the movie and show categories.
@@ -1775,6 +1983,14 @@ fun AppShell(
                         .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
                 )
             }
+            if (usesLeftRail && appearance.clockWeatherPlacement == ClockWeatherPlacement.TOP_RIGHT && !isFullScreenRoute && stack.current.route != Route.LIVE_TV && !(stack.current.route in MINI_PLAYER_ROUTES && miniPlayer.isActive)) {
+                ClockWeatherTopRight(
+                    weather = weather,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
+                )
+            }
             }
             // Connection state sits in its own strip below the screen content so it never overlaps the bottom row (e.g. Live TV groups).
             if (stack.current.route !in setOf(Route.SETUP, Route.LIVE_PLAYER, Route.VOD_PLAYER, Route.MULTI_VIEW)) {
@@ -1797,6 +2013,27 @@ fun AppShell(
                 }
             }
         }
+    }
+    }
+    if (ambientIdle && stack.current.route == Route.HOME) {
+        val liveHint = favorites.channels().firstOrNull()?.let { "Favorite: ${it.name}" }
+            ?: continueTiles?.firstOrNull()?.let { "Continue: ${PortalText.decodeEntities(it.title)}" }
+        AmbientIdleOverlay(weather = weather, liveHint = liveHint)
+    }
+    if (weatherDialogOpen) {
+        TextEntryDialog(
+            title = "Weather location",
+            label = "City or ZIP",
+            memory = memory,
+            note = "Enter a city name or postal code (for example Los Angeles or 90210). Weather comes from Open-Meteo with no API key required. Leave blank to clear.",
+            onSave = { query ->
+                weatherDialogOpen = false
+                val trimmed = query.trim()
+                updateAppearance(appearance.copy(weatherLocation = trimmed))
+                if (trimmed.isEmpty()) weather = null
+            },
+            onCancel = { weatherDialogOpen = false },
+        )
     }
     if (pickerOpen) {
         val onShow = stack.current.route == Route.SHOW_DETAIL
@@ -2066,6 +2303,8 @@ fun AppShell(
             if (stack.current.route == Route.SAVED && savedList.isNotEmpty()) io.github.ravindren_sm.cindercast.ui.screens.savedRailFocusId(savedList.indexOfFirst { it.id == savedSelectedId }.coerceAtLeast(0)) else null,
             initialFocusId(stack.current.route), if (onHome) recentFocusId(0) else null, if (onHome) homeFavChannelFocusId(0) else null, if (onHome) doorFocusId(0) else null,
             *(if (stack.current.route == Route.FAVORITES) FAVORITES_INITIAL_IDS else emptyArray()), if (stack.current.route == Route.TV_GUIDE) GUIDE_GROUP_ID else null, if (stack.current.route == Route.SAVED) io.github.ravindren_sm.cindercast.ui.screens.SAVED_NEW_ID else null, topTab?.let(::tabFocusId))
+    }
+    }
     }
 }
 
@@ -2450,6 +2689,18 @@ private fun AppShellSettingsRoute(
     updateDownloading: Boolean,
     updateDownloadProgress: String?,
     updateInstallMessage: String?,
+    appearance: AppearanceSettings,
+    onSelectStylePreset: (io.github.ravindren_sm.cindercast.data.StylePreset) -> Unit,
+    onSelectNavLayout: (NavLayout) -> Unit,
+    onSelectHomeLayout: (io.github.ravindren_sm.cindercast.data.HomeLayout) -> Unit,
+    onSelectThemePreset: (io.github.ravindren_sm.cindercast.data.ThemePreset) -> Unit,
+    onSelectFontPreset: (io.github.ravindren_sm.cindercast.data.FontPreset) -> Unit,
+    onSelectTextScale: (io.github.ravindren_sm.cindercast.data.TextScalePreset) -> Unit,
+    onSelectClockWeatherPlacement: (ClockWeatherPlacement) -> Unit,
+    onEditWeatherLocation: () -> Unit,
+    onToggleWeatherUnit: () -> Unit,
+    onSelectIdleTimeout: (io.github.ravindren_sm.cindercast.data.IdleTimeoutPreset) -> Unit,
+    onTogglePosterMoodWash: () -> Unit,
 ) {
     SettingsScreen(
         memory = memory,
@@ -2510,6 +2761,18 @@ private fun AppShellSettingsRoute(
             updateDownloading = updateDownloading,
             updateDownloadProgress = updateDownloadProgress,
             updateInstallMessage = updateInstallMessage,
+            appearance = appearance,
+            onSelectStylePreset = onSelectStylePreset,
+            onSelectNavLayout = onSelectNavLayout,
+            onSelectHomeLayout = onSelectHomeLayout,
+            onSelectThemePreset = onSelectThemePreset,
+            onSelectFontPreset = onSelectFontPreset,
+            onSelectTextScale = onSelectTextScale,
+            onSelectClockWeatherPlacement = onSelectClockWeatherPlacement,
+            onEditWeatherLocation = onEditWeatherLocation,
+            onToggleWeatherUnit = onToggleWeatherUnit,
+            onSelectIdleTimeout = onSelectIdleTimeout,
+            onTogglePosterMoodWash = onTogglePosterMoodWash,
         ),
     )
 }

@@ -42,7 +42,6 @@ private val FocusEaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 private val FocusScaleSpec = tween<Float>(120, easing = FocusEaseOut)
 private val TabShape: Shape = RoundedCornerShape(Radii.Sm)
 private val DefaultShape: Shape = RoundedCornerShape(Radii.Md)
-private val FocusRingStroke = BorderStroke(FocusStyle.RingWidth, Tokens.FocusRing)
 
 /**
  * The one focusable building block. Gives every element the same focus behavior:
@@ -83,6 +82,8 @@ fun OsFocusable(
         animateFloatAsState(targetScale, animationSpec = FocusScaleSpec, label = "focusScale")
     } else null
     val shape = if (variant == FocusVariant.TAB) TabShape else DefaultShape
+    val focusRingColor = Tokens.FocusRing
+    val focusRingStroke = remember(focusRingColor) { BorderStroke(FocusStyle.RingWidth, focusRingColor) }
     val background = when {
         focused -> Tokens.Surface3
         variant == FocusVariant.ROW || variant == FocusVariant.CARD -> Tokens.Surface1
@@ -112,7 +113,7 @@ fun OsFocusable(
                 } else Modifier,
             )
             .background(background, shape)
-            .then(if (focused) Modifier.border(FocusRingStroke, shape) else Modifier)
+            .then(if (focused) Modifier.border(focusRingStroke, shape) else Modifier)
             .clickable(interactionSource = interactionSource, indication = null, role = if (variant == FocusVariant.TAB) Role.Tab else Role.Button, onClick = onSelect),
     ) { content(focused) }
 }

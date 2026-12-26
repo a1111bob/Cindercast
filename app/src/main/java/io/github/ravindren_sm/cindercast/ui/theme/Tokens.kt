@@ -1,46 +1,145 @@
 package io.github.ravindren_sm.cindercast.ui.theme
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.ravindren_sm.cindercast.data.ThemePreset
+
+data class ColorPalette(
+    val bgCanvas: Color,
+    val surface1: Color,
+    val surface2: Color,
+    val surface3: Color,
+    val surfaceEmpty: Color,
+    val focusRing: Color,
+    val accentPrimary: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val statusSuccess: Color,
+    val statusWarning: Color,
+    val statusError: Color,
+)
+
+val ClassicSlatePalette = ColorPalette(
+    bgCanvas = Color(0xFF0B0E14),
+    surface1 = Color(0xFF141923),
+    surface2 = Color(0xFF1D2432),
+    surface3 = Color(0xFF283142),
+    surfaceEmpty = Color(0xFF10141C),
+    focusRing = Color(0xFFF8FAFC),
+    accentPrimary = Color(0xFF38BDF8),
+    textPrimary = Color(0xFFF3F6FA),
+    textSecondary = Color(0xFFA6B3C6),
+    statusSuccess = Color(0xFF34D399),
+    statusWarning = Color(0xFFFBBF24),
+    statusError = Color(0xFFF87171),
+)
+
+val EmberCinemaPalette = ColorPalette(
+    bgCanvas = Color(0xFF121110),
+    surface1 = Color(0xFF1B1917),
+    surface2 = Color(0xFF262320),
+    surface3 = Color(0xFF332F2B),
+    surfaceEmpty = Color(0xFF161412),
+    focusRing = Color(0xFFE7E2DA),
+    accentPrimary = Color(0xFFF59E0B),
+    textPrimary = Color(0xFFEAE5DD),
+    textSecondary = Color(0xFFA8A29E),
+    statusSuccess = Color(0xFF34D399),
+    statusWarning = Color(0xFFFBBF24),
+    statusError = Color(0xFFF87171),
+)
+
+val WarmSlatePalette = ColorPalette(
+    bgCanvas = Color(0xFF141518),
+    surface1 = Color(0xFF1C1E23),
+    surface2 = Color(0xFF252830),
+    surface3 = Color(0xFF30343E),
+    surfaceEmpty = Color(0xFF17191D),
+    focusRing = Color(0xFFECE9E2),
+    accentPrimary = Color(0xFFF59E0B),
+    textPrimary = Color(0xFFF0EDE6),
+    textSecondary = Color(0xFFA6ABB5),
+    statusSuccess = Color(0xFF34D399),
+    statusWarning = Color(0xFFFBBF24),
+    statusError = Color(0xFFF87171),
+)
+
+val OledWarmPalette = ColorPalette(
+    bgCanvas = Color(0xFF0D0C0B),
+    surface1 = Color(0xFF161412),
+    surface2 = Color(0xFF201D1A),
+    surface3 = Color(0xFF2C2824),
+    surfaceEmpty = Color(0xFF12100E),
+    focusRing = Color(0xFFEAE4DA),
+    accentPrimary = Color(0xFFEAB308),
+    textPrimary = Color(0xFFEDE8DF),
+    textSecondary = Color(0xFFA39D93),
+    statusSuccess = Color(0xFF34D399),
+    statusWarning = Color(0xFFFBBF24),
+    statusError = Color(0xFFF87171),
+)
+
+fun paletteFor(preset: ThemePreset): ColorPalette = when (preset) {
+    ThemePreset.EMBER_CINEMA -> EmberCinemaPalette
+    ThemePreset.WARM_SLATE -> WarmSlatePalette
+    ThemePreset.OLED_WARM -> OledWarmPalette
+    ThemePreset.CLASSIC_SLATE -> ClassicSlatePalette
+}
 
 /*
- * Design tokens for the 10-foot UI.
- *
- * Source: the OpenStream design prototype, commit 01bcc7990f67, src/design/tokens.ts
- * (docs/OPENSTREAM_INTAKE.md). Values are copied as data; names follow the prototype so the
- * two stay comparable. Sizes assume a 1920x1080 canvas at 1 px = 1 dp / 1 sp.
- *
- * Measured contrast (WCAG ratio, checked by ContrastTest):
- *   text.primary on canvas 17.8, on surface.1 16.2, on surface.3 12.1
- *   text.secondary on canvas 9.1, surface.1 8.3, surface.2 7.3, surface.3 6.2
- * The prototype's "secondary text above 8.5:1" holds on the canvas only; every pair is still
- * above the 4.5:1 minimum for body text.
+ * Design tokens for the 10-foot UI. Backed by Compose snapshot state so switching Appearance
+ * presets (Ember Cinema / Warm Slate / OLED Warm / Classic Slate) or fonts updates every screen
+ * immediately without restarting the app. Defaults match ClassicSlatePalette for existing tests.
  */
 object Tokens {
+    private var activePalette: ColorPalette by mutableStateOf(ClassicSlatePalette)
+    private var activeFontFamily: FontFamily by mutableStateOf(FontFamily.Default)
+
+    fun apply(preset: ThemePreset, fontFamily: FontFamily) {
+        activePalette = paletteFor(preset)
+        activeFontFamily = fontFamily
+    }
+
+    fun resetDefaults() {
+        activePalette = ClassicSlatePalette
+        activeFontFamily = FontFamily.Default
+    }
+
     // Color: dark TV system, about 60% canvas, 30% surfaces, 10% accent.
-    val BgCanvas = Color(0xFF0B0E14)
-    val Surface1 = Color(0xFF141923)       // resting cards, rails, settings panes
-    val Surface2 = Color(0xFF1D2432)       // selected categories, populated cells
-    val Surface3 = Color(0xFF283142)       // focused row/card
-    val SurfaceEmpty = Color(0xFF10141C)   // "No information" cells, skeletons
-    val FocusRing = Color(0xFFF8FAFC)      // 3 dp, visible at 3 m
-    val AccentPrimary = Color(0xFF38BDF8)  // nav underline, progress, "now" line
-    val TextPrimary = Color(0xFFF3F6FA)
-    val TextSecondary = Color(0xFFA6B3C6)
-    val StatusSuccess = Color(0xFF34D399)  // always paired with a text label
-    val StatusWarning = Color(0xFFFBBF24)
-    val StatusError = Color(0xFFF87171)
+    val BgCanvas: Color get() = activePalette.bgCanvas
+    val Surface1: Color get() = activePalette.surface1       // resting cards, rails, settings panes
+    val Surface2: Color get() = activePalette.surface2       // selected categories, populated cells
+    val Surface3: Color get() = activePalette.surface3       // focused row/card
+    val SurfaceEmpty: Color get() = activePalette.surfaceEmpty   // "No information" cells, skeletons
+    val FocusRing: Color get() = activePalette.focusRing      // 3 dp, visible at 3 m
+    val AccentPrimary: Color get() = activePalette.accentPrimary  // nav underline, progress, "now" line
+    val TextPrimary: Color get() = activePalette.textPrimary
+    val TextSecondary: Color get() = activePalette.textSecondary
+    val StatusSuccess: Color get() = activePalette.statusSuccess  // always paired with a text label
+    val StatusWarning: Color get() = activePalette.statusWarning
+    val StatusError: Color get() = activePalette.statusError
+
+    private val letterSpacingForActiveFont
+        get() = if (activeFontFamily == FontFamily.Default) 0.sp else 0.3.sp
 
     // Type scale: nothing below 24 sp for body text.
-    val Display = TextStyle(fontSize = 48.sp, lineHeight = 56.sp, fontWeight = FontWeight.Bold)
-    val TitleLarge = TextStyle(fontSize = 36.sp, lineHeight = 44.sp, fontWeight = FontWeight.Bold)
-    val TitleMedium = TextStyle(fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.SemiBold)
-    val BodyLarge = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold)
-    val Body = TextStyle(fontSize = 24.sp, lineHeight = 34.sp, fontWeight = FontWeight.Normal)
+    val Display: TextStyle
+        get() = TextStyle(fontFamily = activeFontFamily, fontSize = 48.sp, lineHeight = 56.sp, fontWeight = FontWeight.Bold, letterSpacing = letterSpacingForActiveFont)
+    val TitleLarge: TextStyle
+        get() = TextStyle(fontFamily = activeFontFamily, fontSize = 36.sp, lineHeight = 44.sp, fontWeight = FontWeight.Bold, letterSpacing = letterSpacingForActiveFont)
+    val TitleMedium: TextStyle
+        get() = TextStyle(fontFamily = activeFontFamily, fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.SemiBold, letterSpacing = letterSpacingForActiveFont)
+    val BodyLarge: TextStyle
+        get() = TextStyle(fontFamily = activeFontFamily, fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold, letterSpacing = letterSpacingForActiveFont)
+    val Body: TextStyle
+        get() = TextStyle(fontFamily = activeFontFamily, fontSize = 24.sp, lineHeight = 34.sp, fontWeight = FontWeight.Normal, letterSpacing = letterSpacingForActiveFont)
     /** Channel numbers, clocks, timecodes: tabular figures so digits do not jitter. */
     val Mono = TextStyle(
         fontFamily = FontFamily.Monospace, fontSize = 24.sp, lineHeight = 32.sp,

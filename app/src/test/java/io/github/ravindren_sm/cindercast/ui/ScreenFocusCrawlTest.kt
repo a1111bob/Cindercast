@@ -364,7 +364,7 @@ class ScreenFocusCrawlTest {
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(404).message("Not Found").body("".toResponseBody(null)).build()
         }.build()
         open(Route.SETTINGS, "setting-rail-0", updates = UpdateChecker(context.getSharedPreferences("updates", Context.MODE_PRIVATE), "0.1.3", httpClient = http))
-        select("setting-rail-8")
+        select("setting-rail-9")
         rule.onNodeWithTag("setting-0").requestFocus()
         rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }; settle()
         rule.onNodeWithText("Checking GitHub…").assertExists()

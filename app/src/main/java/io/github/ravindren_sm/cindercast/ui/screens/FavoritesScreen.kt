@@ -1,11 +1,11 @@
 package io.github.ravindren_sm.cindercast.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,9 +25,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import io.github.ravindren_sm.cindercast.data.ChannelGroup
+import io.github.ravindren_sm.cindercast.data.ChannelLogoUrl
 import io.github.ravindren_sm.cindercast.data.ChannelNames
 import io.github.ravindren_sm.cindercast.data.PosterUrl
 import io.github.ravindren_sm.cindercast.data.StreamHealthRegistry
@@ -36,6 +40,7 @@ import io.github.ravindren_sm.cindercast.profiles.Kinds
 import io.github.ravindren_sm.cindercast.profiles.db.FavoriteEntity
 import io.github.ravindren_sm.cindercast.provider.LiveChannel
 import io.github.ravindren_sm.cindercast.provider.PortalText
+import io.github.ravindren_sm.cindercast.ui.components.ChannelLogo
 import io.github.ravindren_sm.cindercast.ui.components.FocusVariant
 import io.github.ravindren_sm.cindercast.ui.components.OsFocusable
 import io.github.ravindren_sm.cindercast.ui.components.Poster
@@ -129,6 +134,7 @@ fun FavoritesScreen(
                         },
                         modifier = Modifier.onMenuKey { removeChannelGroup(group, i) },
                         feedCount = group.feeds.size,
+                        logoUrl = ChannelLogoUrl.resolve(best.logo, portalUrl),
                     )
                 }
             }
@@ -139,7 +145,9 @@ fun FavoritesScreen(
     }
 }
 
-/** A channel tile: its number, cleaned name, optional quality and feed count badges. */
+private val REGION_PREFIX = Regex("^[A-Za-z]{2,4}\\s*[|:]\\s*")
+
+/** A channel tile: network logo or bold wordmark, quality and feed count badges, and optional live programme subtitle. */
 @Composable
 fun ChannelCard(
     id: String,
@@ -149,26 +157,108 @@ fun ChannelCard(
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
     feedCount: Int = 1,
+    logoUrl: String? = null,
+    nowPlaying: String? = null,
+    onFocusChange: (Boolean) -> Unit = {},
 ) {
     val parsed = remember(name) { ChannelNames.parse(PortalText.decodeEntities(name)) }
-    OsFocusable(id = id, memory = memory, variant = FocusVariant.CARD, onSelect = onSelect, modifier = modifier.width(280.dp)) { _ ->
-        Column(Modifier.fillMaxWidth().height(150.dp).padding(Spacing.S2), verticalArrangement = Arrangement.Center) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.S1)) {
-                Text(number, style = Tokens.Mono, color = Tokens.TextSecondary, maxLines = 1)
-                parsed.quality?.let { QualityBadge(it) }
-                if (feedCount > 1) {
+    val cleanDisplay = remember(parsed.display) {
+        REGION_PREFIX.replace(parsed.display, "").trim().ifEmpty { parsed.display }
+    }
+    val numberLabel = remember(number) {
+        number.takeIf { it.isNotBlank() }?.let { if (it.all(Char::isDigit)) "Ch $it" else it }
+    }
+    val line1 = when {
+        logoUrl != null -> cleanDisplay
+        nowPlaying != null -> nowPlaying
+        else -> numberLabel
+    }
+    val line2 = when {
+        logoUrl != null && nowPlaying != null -> nowPlaying
+        logoUrl != null || nowPlaying != null -> numberLabel
+        else -> null
+    }
+    OsFocusable(
+        id = id,
+        memory = memory,
+        variant = FocusVariant.CARD,
+        onSelect = onSelect,
+        onFocusChange = onFocusChange,
+        modifier = modifier.width(280.dp),
+    ) { _ ->
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .height(172.dp)
+                .background(Tokens.Surface1, RoundedCornerShape(Radii.Sm))
+                .padding(Spacing.S1),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .background(Tokens.Surface2, RoundedCornerShape(Radii.Sm)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (logoUrl != null) {
+                    ChannelLogo(
+                        url = logoUrl,
+                        modifier = Modifier.fillMaxSize().padding(horizontal = Spacing.S2, vertical = Spacing.S1),
+                        targetWidthPx = 220,
+                    )
+                } else {
                     Text(
-                        "$feedCount feeds",
-                        style = Tokens.Body,
-                        color = Tokens.TextSecondary,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .border(1.dp, Tokens.Surface3, RoundedCornerShape(Radii.Sm))
-                            .padding(horizontal = 6.dp),
+                        text = cleanDisplay,
+                        style = Tokens.TitleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Tokens.TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = Spacing.S2),
                     )
                 }
+                if (parsed.quality != null || feedCount > 1) {
+                    Row(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        parsed.quality?.let { QualityBadge(it) }
+                        if (feedCount > 1) {
+                            Text(
+                                "$feedCount feeds",
+                                style = Tokens.Body,
+                                color = Tokens.TextPrimary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .background(Tokens.BgCanvas.copy(alpha = 0.78f), RoundedCornerShape(Radii.Sm))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
             }
-            Text(parsed.display, style = Tokens.BodyLarge, color = Tokens.TextPrimary, maxLines = 2)
+            Spacer(Modifier.height(Spacing.S1))
+            if (line1 != null) {
+                Text(
+                    text = line1,
+                    style = if (logoUrl != null) Tokens.BodyLarge else Tokens.Body,
+                    color = if (logoUrl != null || nowPlaying != null) Tokens.TextPrimary else Tokens.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            if (line2 != null) {
+                Text(
+                    text = line2,
+                    style = if (logoUrl != null && nowPlaying != null) Tokens.Body else Tokens.Body.copy(fontFeatureSettings = "tnum"),
+                    color = Tokens.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
         }
     }
 }

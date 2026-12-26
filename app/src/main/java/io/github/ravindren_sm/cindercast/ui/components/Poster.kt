@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -57,11 +58,18 @@ object PosterLoader {
         override fun sizeOf(key: String, value: ImageBitmap) =
             value.asAndroidBitmap().allocationByteCount.coerceAtLeast(value.width * value.height * 2)
     }
+    private val moodCache = LruCache<String, Color>(128)
 
     fun cached(url: String): ImageBitmap? = cache.get(url)
 
+    /** Cached calm mood color sampled from [url]'s poster bitmap, or null if not yet loaded. */
+    fun moodColor(url: String?): Color? = if (url.isNullOrBlank()) null else moodCache.get(url)
+
     /** Drops every cached poster (Settings: clear cache). Posters are fetched again when next shown. */
-    fun clearCache() = cache.evictAll()
+    fun clearCache() {
+        cache.evictAll()
+        moodCache.evictAll()
+    }
 
     /** Trims the in-memory cache down to at most [maxBytes]. */
     fun trimMemory(maxBytes: Int) = cache.trimToSize(maxBytes.coerceAtLeast(0))
@@ -85,7 +93,10 @@ object PosterLoader {
                             r.body?.byteStream()?.use { readCapped(it, MAX_DOWNLOAD_BYTES) }
                         }
                     } catch (_: Exception) { null } ?: return@withPermit null
-                    decode(bytes, targetWidthPx)?.asImageBitmap()?.also { cache.put(url, it) }
+                    decode(bytes, targetWidthPx)?.let { bmp ->
+                        extractMoodColor(bmp)?.let { moodCache.put(url, it) }
+                        bmp.asImageBitmap().also { cache.put(url, it) }
+                    }
                 }
             }
             fresh.complete(result)
@@ -106,6 +117,35 @@ object PosterLoader {
         while (bounds.outWidth / (sample * 2) >= targetWidthPx) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    /** Samples a 4x4 grid to pick the warmest/most saturated mid-tone for the subtle Home backdrop wash. */
+    internal fun extractMoodColor(bitmap: Bitmap): Color? {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return null
+        val hsv = FloatArray(3)
+        var bestColor: Int? = null
+        var bestScore = 0f
+        for (ix in 1..4) {
+            for (iy in 1..4) {
+                val px = ((ix * w) / 5).coerceIn(0, w - 1)
+                val py = ((iy * h) / 5).coerceIn(0, h - 1)
+                val c = bitmap.getPixel(px, py)
+                android.graphics.Color.colorToHSV(c, hsv)
+                val sat = hsv[1]
+                val value = hsv[2]
+                // Skip near-black and near-white samples.
+                if (value < 0.18f || value > 0.96f || sat < 0.18f) continue
+                val score = sat * (1f - kotlin.math.abs(value - 0.58f))
+                if (score > bestScore) {
+                    bestScore = score
+                    bestColor = c
+                }
+            }
+        }
+        val picked = bestColor ?: return null
+        return Color(picked)
     }
 
     /** Reads at most [max] bytes; null if the body is larger (not a poster). */

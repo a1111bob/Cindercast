@@ -323,7 +323,7 @@ fun LiveTvScreen(
     Box(modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxSize()
-                .enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down)) { enterRailFocusId }
+                .enterAt(memory, setOf(androidx.compose.ui.focus.FocusDirection.Down, androidx.compose.ui.focus.FocusDirection.Right)) { enterRailFocusId }
                 .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
             horizontalArrangement = Arrangement.spacedBy(Spacing.S4),
         ) {

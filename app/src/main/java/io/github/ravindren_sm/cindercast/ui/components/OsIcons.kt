@@ -1,9 +1,19 @@
 package io.github.ravindren_sm.cindercast.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -11,13 +21,18 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.ravindren_sm.cindercast.data.WeatherCondition
+import io.github.ravindren_sm.cindercast.nav.Route
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** Crisp vector heart icon for favorites (replaces raw Unicode glyph across TV fonts). */
 @Composable
 fun OsHeartIcon(
     tint: Color,
     modifier: Modifier = Modifier,
-    size: Dp = 18.dp,
+    size: Dp = 22.dp,
 ) {
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
@@ -39,7 +54,7 @@ fun OsHeartIcon(
 fun OsCheckIcon(
     tint: Color,
     modifier: Modifier = Modifier,
-    size: Dp = 18.dp,
+    size: Dp = 22.dp,
 ) {
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
@@ -54,5 +69,305 @@ fun OsCheckIcon(
             color = tint,
             style = Stroke(width = w * 0.14f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
+    }
+}
+
+/** Clean 10-foot vector line icons for the left navigation rail (30 dp default, rounded stroke). */
+@Composable
+fun OsNavIcon(
+    route: Route,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 30.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = w * 0.075f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (route) {
+            Route.HOME -> {
+                val p = Path().apply {
+                    moveTo(w * 0.14f, h * 0.46f)
+                    lineTo(w * 0.50f, h * 0.15f)
+                    lineTo(w * 0.86f, h * 0.46f)
+                    moveTo(w * 0.24f, h * 0.42f)
+                    lineTo(w * 0.24f, h * 0.84f)
+                    lineTo(w * 0.76f, h * 0.84f)
+                    lineTo(w * 0.76f, h * 0.42f)
+                    moveTo(w * 0.42f, h * 0.84f)
+                    lineTo(w * 0.42f, h * 0.58f)
+                    lineTo(w * 0.58f, h * 0.58f)
+                    lineTo(w * 0.58f, h * 0.84f)
+                }
+                drawPath(p, tint, style = stroke)
+            }
+            Route.LIVE_TV -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.12f, h * 0.28f),
+                    size = Size(w * 0.76f, h * 0.50f),
+                    cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+                    style = stroke,
+                )
+                drawLine(tint, Offset(w * 0.36f, h * 0.14f), Offset(w * 0.50f, h * 0.28f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.64f, h * 0.14f), Offset(w * 0.50f, h * 0.28f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.34f, h * 0.86f), Offset(w * 0.66f, h * 0.86f), stroke.width, StrokeCap.Round)
+            }
+            Route.TV_GUIDE -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.12f, h * 0.18f),
+                    size = Size(w * 0.76f, h * 0.64f),
+                    cornerRadius = CornerRadius(w * 0.09f, w * 0.09f),
+                    style = stroke,
+                )
+                drawLine(tint, Offset(w * 0.12f, h * 0.40f), Offset(w * 0.88f, h * 0.40f), stroke.width)
+                drawLine(tint, Offset(w * 0.36f, h * 0.40f), Offset(w * 0.36f, h * 0.82f), stroke.width)
+                drawLine(tint, Offset(w * 0.12f, h * 0.61f), Offset(w * 0.88f, h * 0.61f), stroke.width)
+            }
+            Route.SPORTS -> {
+                // Shield / trophy outline representing live sports
+                val p = Path().apply {
+                    moveTo(w * 0.28f, h * 0.18f)
+                    lineTo(w * 0.72f, h * 0.18f)
+                    lineTo(w * 0.72f, h * 0.42f)
+                    cubicTo(w * 0.72f, h * 0.60f, w * 0.60f, h * 0.68f, w * 0.50f, h * 0.68f)
+                    cubicTo(w * 0.40f, h * 0.68f, w * 0.28f, h * 0.60f, w * 0.28f, h * 0.42f)
+                    close()
+                    moveTo(w * 0.28f, h * 0.28f)
+                    lineTo(w * 0.16f, h * 0.28f)
+                    cubicTo(w * 0.14f, h * 0.42f, w * 0.20f, h * 0.50f, w * 0.28f, h * 0.50f)
+                    moveTo(w * 0.72f, h * 0.28f)
+                    lineTo(w * 0.84f, h * 0.28f)
+                    cubicTo(w * 0.86f, h * 0.42f, w * 0.80f, h * 0.50f, w * 0.72f, h * 0.50f)
+                    moveTo(w * 0.50f, h * 0.68f)
+                    lineTo(w * 0.50f, h * 0.84f)
+                    moveTo(w * 0.34f, h * 0.84f)
+                    lineTo(w * 0.66f, h * 0.84f)
+                }
+                drawPath(p, tint, style = stroke)
+            }
+            Route.MOVIES -> {
+                // Clapperboard outline
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.14f, h * 0.34f),
+                    size = Size(w * 0.72f, h * 0.48f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+                    style = stroke,
+                )
+                drawLine(tint, Offset(w * 0.14f, h * 0.34f), Offset(w * 0.82f, h * 0.18f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.34f, h * 0.30f), Offset(w * 0.44f, h * 0.22f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.58f, h * 0.25f), Offset(w * 0.68f, h * 0.17f), stroke.width, StrokeCap.Round)
+                // Play triangle
+                val play = Path().apply {
+                    moveTo(w * 0.43f, h * 0.46f)
+                    lineTo(w * 0.63f, h * 0.58f)
+                    lineTo(w * 0.43f, h * 0.70f)
+                    close()
+                }
+                drawPath(play, tint, style = stroke)
+            }
+            Route.SHOWS -> {
+                // Stacked layers / series icon
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.14f, h * 0.30f),
+                    size = Size(w * 0.72f, h * 0.52f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+                    style = stroke,
+                )
+                drawLine(tint, Offset(w * 0.24f, h * 0.18f), Offset(w * 0.76f, h * 0.18f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.30f, h * 0.50f), Offset(w * 0.70f, h * 0.50f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.30f, h * 0.66f), Offset(w * 0.58f, h * 0.66f), stroke.width, StrokeCap.Round)
+            }
+            Route.SEARCH -> {
+                val c = Offset(w * 0.44f, h * 0.44f)
+                drawCircle(tint, radius = w * 0.26f, center = c, style = stroke)
+                drawLine(tint, Offset(w * 0.63f, h * 0.63f), Offset(w * 0.84f, h * 0.84f), stroke.width, StrokeCap.Round)
+            }
+            Route.SAVED -> {
+                // Bookmark outline
+                val p = Path().apply {
+                    moveTo(w * 0.26f, h * 0.16f)
+                    lineTo(w * 0.74f, h * 0.16f)
+                    lineTo(w * 0.74f, h * 0.84f)
+                    lineTo(w * 0.50f, h * 0.66f)
+                    lineTo(w * 0.26f, h * 0.84f)
+                    close()
+                }
+                drawPath(p, tint, style = stroke)
+            }
+            Route.FAVORITES -> {
+                val p = Path().apply {
+                    moveTo(w * 0.5f, h * 0.82f)
+                    cubicTo(w * 0.16f, h * 0.58f, w * 0.08f, h * 0.32f, w * 0.26f, h * 0.20f)
+                    cubicTo(w * 0.36f, h * 0.13f, w * 0.46f, h * 0.20f, w * 0.5f, h * 0.30f)
+                    cubicTo(w * 0.54f, h * 0.20f, w * 0.64f, h * 0.13f, w * 0.74f, h * 0.20f)
+                    cubicTo(w * 0.92f, h * 0.32f, w * 0.84f, h * 0.58f, w * 0.5f, h * 0.82f)
+                    close()
+                }
+                drawPath(p, tint, style = stroke)
+            }
+            Route.SETTINGS -> {
+                val cx = w * 0.5f
+                val cy = h * 0.5f
+                drawCircle(tint, radius = w * 0.16f, center = Offset(cx, cy), style = stroke)
+                drawCircle(tint, radius = w * 0.30f, center = Offset(cx, cy), style = stroke)
+                for (i in 0 until 8) {
+                    val ang = i * (PI / 4.0)
+                    val x1 = cx + (cos(ang) * w * 0.30f).toFloat()
+                    val y1 = cy + (sin(ang) * h * 0.30f).toFloat()
+                    val x2 = cx + (cos(ang) * w * 0.40f).toFloat()
+                    val y2 = cy + (sin(ang) * h * 0.40f).toFloat()
+                    drawLine(tint, Offset(x1, y1), Offset(x2, y2), stroke.width, StrokeCap.Round)
+                }
+            }
+            else -> {
+                drawCircle(tint, radius = w * 0.28f, center = Offset(w * 0.5f, h * 0.5f), style = stroke)
+            }
+        }
+    }
+}
+
+/**
+ * Minimal vector weather icon. Optional gentle cloud drift runs ONLY when [animate] is true
+ * (used on the Ambient Idle Weather screen — never running behind scrolling lists or video).
+ */
+@Composable
+fun OsWeatherIcon(
+    condition: WeatherCondition,
+    tint: Color,
+    accentTint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    animate: Boolean = false,
+) {
+    val driftFraction = if (animate) {
+        val transition = rememberInfiniteTransition(label = "weatherDrift")
+        val v by transition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 8_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "cloudOffset",
+        )
+        v
+    } else 0f
+
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokeWidth = (w * 0.068f).coerceAtLeast(1.8f)
+        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val cloudDx = driftFraction * w * 0.045f
+
+        fun drawCloud(cx: Float, cy: Float, scale: Float, color: Color) {
+            val p = Path().apply {
+                moveTo(cx - 0.30f * w * scale, cy + 0.14f * h * scale)
+                cubicTo(
+                    cx - 0.42f * w * scale, cy + 0.14f * h * scale,
+                    cx - 0.42f * w * scale, cy - 0.08f * h * scale,
+                    cx - 0.20f * w * scale, cy - 0.08f * h * scale,
+                )
+                cubicTo(
+                    cx - 0.16f * w * scale, cy - 0.28f * h * scale,
+                    cx + 0.16f * w * scale, cy - 0.28f * h * scale,
+                    cx + 0.20f * w * scale, cy - 0.06f * h * scale,
+                )
+                cubicTo(
+                    cx + 0.42f * w * scale, cy - 0.06f * h * scale,
+                    cx + 0.42f * w * scale, cy + 0.14f * h * scale,
+                    cx + 0.28f * w * scale, cy + 0.14f * h * scale,
+                )
+                close()
+            }
+            drawPath(p, color, style = stroke)
+        }
+
+        fun drawSun(cx: Float, cy: Float, radius: Float) {
+            drawCircle(accentTint, radius = radius, center = Offset(cx, cy), style = stroke)
+            for (i in 0 until 8) {
+                val ang = i * (PI / 4.0) + driftFraction * 0.12
+                val r1 = radius * 1.45f
+                val r2 = radius * 1.95f
+                drawLine(
+                    accentTint,
+                    Offset(cx + (cos(ang) * r1).toFloat(), cy + (sin(ang) * r1).toFloat()),
+                    Offset(cx + (cos(ang) * r2).toFloat(), cy + (sin(ang) * r2).toFloat()),
+                    strokeWidth,
+                    StrokeCap.Round,
+                )
+            }
+        }
+
+        fun drawMoon(cx: Float, cy: Float, r: Float) {
+            val moon = Path().apply {
+                moveTo(cx + r * 0.25f, cy - r * 0.90f)
+                cubicTo(cx - r * 0.85f, cy - r * 0.78f, cx - r * 0.90f, cy + r * 0.78f, cx + r * 0.28f, cy + r * 0.90f)
+                cubicTo(cx - r * 0.26f, cy + r * 0.56f, cx - r * 0.24f, cy - r * 0.52f, cx + r * 0.25f, cy - r * 0.90f)
+                close()
+            }
+            drawPath(moon, accentTint, style = stroke)
+        }
+
+        when (condition) {
+            WeatherCondition.CLEAR_DAY -> drawSun(w * 0.50f, h * 0.50f, w * 0.18f)
+            WeatherCondition.CLEAR_NIGHT -> drawMoon(w * 0.52f, h * 0.50f, w * 0.30f)
+            WeatherCondition.PARTLY_CLOUDY -> {
+                drawMoon(w * 0.62f, h * 0.36f, w * 0.22f)
+                drawCloud(w * 0.46f + cloudDx, h * 0.60f, 0.88f, tint)
+            }
+            WeatherCondition.CLOUDY -> {
+                drawCloud(w * 0.50f + cloudDx, h * 0.54f, 0.95f, tint)
+            }
+            WeatherCondition.FOG -> {
+                drawCloud(w * 0.50f + cloudDx, h * 0.44f, 0.86f, tint)
+                drawLine(tint, Offset(w * 0.20f, h * 0.70f), Offset(w * 0.80f, h * 0.70f), strokeWidth, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.28f, h * 0.84f), Offset(w * 0.72f, h * 0.84f), strokeWidth, StrokeCap.Round)
+            }
+            WeatherCondition.RAIN -> {
+                drawCloud(w * 0.50f + cloudDx, h * 0.42f, 0.88f, tint)
+                listOf(0.32f, 0.50f, 0.68f).forEach { fx ->
+                    drawLine(accentTint, Offset(w * fx, h * 0.66f), Offset(w * (fx - 0.05f), h * 0.82f), strokeWidth, StrokeCap.Round)
+                }
+            }
+            WeatherCondition.SNOW -> {
+                drawCloud(w * 0.50f + cloudDx, h * 0.42f, 0.88f, tint)
+                listOf(0.32f, 0.50f, 0.68f).forEachIndexed { idx, fx ->
+                    val fy = if (idx == 1) 0.80f else 0.72f
+                    drawCircle(tint, radius = w * 0.045f, center = Offset(w * fx, h * fy))
+                }
+            }
+            WeatherCondition.STORM -> {
+                drawCloud(w * 0.50f + cloudDx, h * 0.40f, 0.88f, tint)
+                val bolt = Path().apply {
+                    moveTo(w * 0.54f, h * 0.58f)
+                    lineTo(w * 0.42f, h * 0.73f)
+                    lineTo(w * 0.52f, h * 0.73f)
+                    lineTo(w * 0.44f, h * 0.89f)
+                }
+                drawPath(bolt, accentTint, style = stroke)
+            }
+        }
+    }
+}
+
+/** Calm 3-bar audio indicator for Live Player Audio-Only / Dim Screen mode. */
+@Composable
+fun OsAudioWaveIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 32.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = (w * 0.14f).coerceAtLeast(2f)
+        drawLine(tint, Offset(w * 0.24f, h * 0.36f), Offset(w * 0.24f, h * 0.64f), stroke, StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.50f, h * 0.20f), Offset(w * 0.50f, h * 0.80f), stroke, StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.76f, h * 0.32f), Offset(w * 0.76f, h * 0.68f), stroke, StrokeCap.Round)
     }
 }

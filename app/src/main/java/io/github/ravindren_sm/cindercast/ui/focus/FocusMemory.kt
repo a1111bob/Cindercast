@@ -63,27 +63,45 @@ class FocusMemory(private val nanoTime: () -> Long = System::nanoTime) {
     fun tryFocusFirst(vararg ids: String?): String? = ids.firstOrNull { it != null && tryFocus(it) }
 }
 
+/** Active tab focus ID exposed by the shell when the Left Navigation Rail is in use, so Left at a row edge reaches the rail. */
+val LocalLeftRailTabId = androidx.compose.runtime.compositionLocalOf<String?> { null }
+
 /**
- * For a horizontal row of items: Left at the first item and Right at the last stay put instead of jumping to whatever lies
- * diagonally nearest (the tab bar, or a button in the next row). Up and Down leave the row as usual. With [entryId], coming
+ * For a horizontal row of items: Left at the first item (when no left rail is active) and Right at the last stay put instead
+ * of jumping to whatever lies diagonally nearest (the tab bar, or a button in the next row). When a left rail is active,
+ * Left at the first item enters the rail at its active tab. Up and Down leave the row as usual. With [entryId], coming
  * into the row from above or below lands on that item (normally the first), not on whichever card is nearest the middle of
  * the element focus came from (a full-width row above would otherwise pick a card in the middle and skip the first ones).
  */
-fun androidx.compose.ui.Modifier.keepHorizontalFocus(memory: FocusMemory? = null, entryId: String? = null): androidx.compose.ui.Modifier = this
-    .focusRow()
-    .then(androidx.compose.ui.Modifier.focusProperties {
-        onEnter = {
-            val d = requestedFocusDirection
-            if (memory != null && entryId != null && (d == androidx.compose.ui.focus.FocusDirection.Down || d == androidx.compose.ui.focus.FocusDirection.Up)) {
-                memory.tryFocus(entryId)
+@androidx.compose.runtime.Composable
+fun androidx.compose.ui.Modifier.keepHorizontalFocus(memory: FocusMemory? = null, entryId: String? = null): androidx.compose.ui.Modifier {
+    val leftRailTabId = LocalLeftRailTabId.current
+    return this
+        .focusRow()
+        .then(androidx.compose.ui.Modifier.focusProperties {
+            onEnter = {
+                val d = requestedFocusDirection
+                if (memory != null && entryId != null && (d == androidx.compose.ui.focus.FocusDirection.Down || d == androidx.compose.ui.focus.FocusDirection.Up)) {
+                    memory.tryFocus(entryId)
+                }
             }
-        }
-        onExit = {
-            if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Left ||
-                requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Right) cancelFocusChange()
-        }
-    })
-    .focusGroup()
+            if (leftRailTabId != null && memory != null) {
+                left = memory.requesterFor(leftRailTabId)
+            }
+            onExit = {
+                when (requestedFocusDirection) {
+                    androidx.compose.ui.focus.FocusDirection.Right -> cancelFocusChange()
+                    androidx.compose.ui.focus.FocusDirection.Left -> {
+                        if (leftRailTabId == null || memory == null) {
+                            cancelFocusChange()
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        })
+        .focusGroup()
+}
 
 /**
  * For a layer drawn over the screen (a dialog, a picker, the profiles screen): the D-pad cannot move focus out of it. The
@@ -110,7 +128,13 @@ private fun ReturnToOpener(memory: FocusMemory) {
         memory.layerOpeners += openers
         onDispose {
             memory.layerOpeners.indexOfLast { it === openers }.let { if (it >= 0) memory.layerOpeners.removeAt(it) }
-            view.post { if (memory.focusedId.let { it == null || it.startsWith("nav-") }) memory.tryFocusFirst(*openers.toTypedArray()) }
+            view.post {
+                val now = memory.focusedId
+                val fellToSettingsRail = now != null && now.startsWith("setting-rail-") && openers.firstOrNull()?.startsWith("setting-rail-") != true
+                if (now == null || now.startsWith("nav-") || fellToSettingsRail) {
+                    memory.tryFocusFirst(*openers.toTypedArray())
+                }
+            }
         }
     }
 }

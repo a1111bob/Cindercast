@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import io.github.ravindren_sm.cindercast.data.WeatherSnapshot
 import io.github.ravindren_sm.cindercast.nav.Route
 import io.github.ravindren_sm.cindercast.nav.tabFocusId
 import io.github.ravindren_sm.cindercast.ui.focus.FocusMemory
@@ -41,6 +42,8 @@ fun TopNavBar(
     onSelectTab: (Route) -> Unit,
     modifier: Modifier = Modifier,
     tabs: List<Route> = Route.TABS,
+    weather: WeatherSnapshot? = null,
+    showClockWeather: Boolean = true,
 ) {
     Row(
         modifier
@@ -83,7 +86,19 @@ fun TopNavBar(
         }
         Spacer(Modifier.weight(1f))
         LogoMark(Modifier.padding(end = Spacing.S3))
-        Clock()
+        if (showClockWeather) {
+            if (weather != null) {
+                Row(
+                    modifier = Modifier.padding(end = Spacing.S3),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.S1),
+                ) {
+                    OsWeatherIcon(weather.condition, tint = Tokens.TextSecondary, accentTint = Tokens.AccentPrimary, size = 24.dp, animate = false)
+                    Text(weather.tempLabel, style = Tokens.BodyLarge, color = Tokens.TextSecondary, maxLines = 1, softWrap = false)
+                }
+            }
+            Clock()
+        }
     }
 }
 
