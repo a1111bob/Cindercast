@@ -165,6 +165,8 @@ import io.github.ravindren_sm.cindercast.ui.components.BackupDialogMode
 import io.github.ravindren_sm.cindercast.ui.components.CornerMiniPlayer
 import io.github.ravindren_sm.cindercast.ui.components.MINI_PLAYER_EXPAND_ID
 import io.github.ravindren_sm.cindercast.ui.components.ReminderToastOverlay
+import io.github.ravindren_sm.cindercast.ui.components.RollbackDialog
+import io.github.ravindren_sm.cindercast.data.RollbackStorage
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.key.KeyEventType
@@ -478,11 +480,18 @@ fun AppShell(
     val effectiveUpdateChecker = remember(updateChecker, appVersion) {
         updateChecker ?: UpdateChecker(appContext.getSharedPreferences("updates", android.content.Context.MODE_PRIVATE), appVersion)
     }
+    val rollbackStorage = remember { RollbackStorage(appContext) }
+    var lastKnownGoodVersion by remember(effectiveUpdateChecker) { mutableStateOf(effectiveUpdateChecker.lastKnownGoodVersion()) }
+    var rollbackDialogOpen by remember { mutableStateOf(false) }
+    var rollbackBackupCompleted by remember { mutableStateOf(false) }
+    var returnToRollbackAfterBackup by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf<UpdateStatus>(UpdateStatus.Idle) }
     var updateDownloading by remember { mutableStateOf(false) }
     var updateDownloadProgress by remember { mutableStateOf<String?>(null) }
     var updateInstallMessage by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(skipInitialUpdateCheck, effectiveUpdateChecker) {
+        withContext(Dispatchers.IO) { effectiveUpdateChecker.recordCurrentVersion() }
+        lastKnownGoodVersion = effectiveUpdateChecker.lastKnownGoodVersion()
         if (!skipInitialUpdateCheck) {
             updateStatus = withContext(Dispatchers.IO) { effectiveUpdateChecker.check(force = false) }
         }
@@ -1068,7 +1077,7 @@ fun AppShell(
     }
 
     // Gentle Ambient Idle Weather View after inactivity on Home.
-    val anyOverlayOpen = pickerOpen || exitConfirmOpen || tagKeyDialog || weatherDialogOpen || backupDialogMode != null || profileOverlay != ProfileOverlay.Closed
+    val anyOverlayOpen = pickerOpen || exitConfirmOpen || tagKeyDialog || weatherDialogOpen || rollbackDialogOpen || backupDialogMode != null || profileOverlay != ProfileOverlay.Closed
     LaunchedEffect(stack.current.route, appearance.idleTimeout, anyOverlayOpen) {
         val timeout = appearance.idleTimeout.millis
         if (timeout <= 0L || stack.current.route != Route.HOME || anyOverlayOpen) {
@@ -1734,6 +1743,11 @@ fun AppShell(
                             updateInstallMessage = null
                             shellScope.launch {
                                 val destDir = java.io.File(appContext.cacheDir, "updates")
+                                withContext(Dispatchers.IO) {
+                                    effectiveUpdateChecker.recordPreUpdateVersion(appVersion)
+                                    rollbackStorage.snapshotCurrentApk(appVersion)
+                                }
+                                lastKnownGoodVersion = effectiveUpdateChecker.lastKnownGoodVersion()
                                 var lastPct = -1L
                                 val dl = withContext(Dispatchers.IO) {
                                     effectiveUpdateChecker.downloadApk(avail.toUpdateInfo(), destDir) { read, total ->
@@ -1764,6 +1778,8 @@ fun AppShell(
                     updateDownloading = updateDownloading,
                     updateDownloadProgress = updateDownloadProgress,
                     updateInstallMessage = updateInstallMessage,
+                    lastKnownGoodVersion = lastKnownGoodVersion,
+                    onOpenRollback = { rollbackDialogOpen = true },
                     appearance = appearance,
                     onSelectStylePreset = { preset -> updateAppearance(appearance.withPreset(preset)) },
                     onSelectNavLayout = { layout -> updateAppearance(appearance.copy(navLayout = layout)) },
@@ -2124,7 +2140,32 @@ fun AppShell(
                     withContext(Dispatchers.IO) { favorites.reload() }
                     loadTiles()
                 },
-                onClose = { backupDialogMode = null },
+                onExportSuccess = { rollbackBackupCompleted = true },
+                onClose = {
+                    backupDialogMode = null
+                    if (returnToRollbackAfterBackup) {
+                        returnToRollbackAfterBackup = false
+                        rollbackDialogOpen = true
+                    }
+                },
+            )
+        }
+        if (rollbackDialogOpen) {
+            RollbackDialog(
+                currentVersion = appVersion,
+                lastKnownGoodVersion = lastKnownGoodVersion,
+                backupCompleted = rollbackBackupCompleted,
+                memory = memory,
+                updateChecker = effectiveUpdateChecker,
+                rollbackStorage = rollbackStorage,
+                cacheDir = appContext.cacheDir,
+                onOpenBackup = {
+                    rollbackDialogOpen = false
+                    returnToRollbackAfterBackup = true
+                    backupDialogMode = BackupDialogMode.EXPORT
+                },
+                onUninstall = { ApkInstaller.launchUninstall(appContext) },
+                onClose = { rollbackDialogOpen = false },
             )
         }
         when (val overlay = profileOverlay) {
@@ -2167,7 +2208,7 @@ fun AppShell(
                 onDone = { pinPrompt = null; prompt.onAuthorized() }, onCancel = { pinPrompt = null },
             )
         }
-        if (!isKids && dueReminder != null && backupDialogMode == null && !tagKeyDialog && pinPrompt == null && profileOverlay is ProfileOverlay.Closed) {
+        if (!isKids && dueReminder != null && backupDialogMode == null && !rollbackDialogOpen && !tagKeyDialog && pinPrompt == null && profileOverlay is ProfileOverlay.Closed) {
             ReminderToastOverlay(
                 reminder = dueReminder,
                 memory = memory,
@@ -2513,6 +2554,7 @@ private fun AppShellBackupOverlay(
     autoPlayNext: Boolean,
     profileId: Long,
     onApplied: suspend (RestoredBackupState) -> Unit,
+    onExportSuccess: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     BackupDialog(
@@ -2553,9 +2595,11 @@ private fun AppShellBackupOverlay(
                 val sealed = BackupCodec.seal(payload, passphrase)
                 if (destination == BackupDestination.SYSTEM_PICKER && safUri != null) {
                     storage.saveToUri(safUri, sealed).getOrThrow()
+                    withContext(Dispatchers.Main) { onExportSuccess() }
                     "Encrypted backup saved to selected file."
                 } else {
                     val entry = storage.save(sealed).getOrThrow()
+                    withContext(Dispatchers.Main) { onExportSuccess() }
                     "Saved ${entry.displayName} (${entry.sourceLabel})"
                 }
             }
@@ -2689,6 +2733,8 @@ private fun AppShellSettingsRoute(
     updateDownloading: Boolean,
     updateDownloadProgress: String?,
     updateInstallMessage: String?,
+    lastKnownGoodVersion: String?,
+    onOpenRollback: () -> Unit,
     appearance: AppearanceSettings,
     onSelectStylePreset: (io.github.ravindren_sm.cindercast.data.StylePreset) -> Unit,
     onSelectNavLayout: (NavLayout) -> Unit,
@@ -2761,6 +2807,8 @@ private fun AppShellSettingsRoute(
             updateDownloading = updateDownloading,
             updateDownloadProgress = updateDownloadProgress,
             updateInstallMessage = updateInstallMessage,
+            lastKnownGoodVersion = lastKnownGoodVersion,
+            onOpenRollback = onOpenRollback,
             appearance = appearance,
             onSelectStylePreset = onSelectStylePreset,
             onSelectNavLayout = onSelectNavLayout,

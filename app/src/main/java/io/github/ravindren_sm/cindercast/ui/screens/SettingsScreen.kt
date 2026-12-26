@@ -101,6 +101,8 @@ class SettingsModel(
     val updateDownloading: Boolean = false,
     val updateDownloadProgress: String? = null,
     val updateInstallMessage: String? = null,
+    val lastKnownGoodVersion: String? = null,
+    val onOpenRollback: () -> Unit = {},
     val appearance: AppearanceSettings = AppearanceSettings.DEFAULT,
     val onSelectStylePreset: (StylePreset) -> Unit = {},
     val onSelectNavLayout: (NavLayout) -> Unit = {},
@@ -254,6 +256,12 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
                     run = model.onInstallUpdate,
                 ))
             }
+            add(Row_(
+                title = "Revert to previous version",
+                value = model.lastKnownGoodVersion?.let { "Last known good: $it" } ?: "Download an earlier signed release",
+                action = "Revert…",
+                run = model.onOpenRollback,
+            ))
             add(Row_("Diagnostics", "Local playback, navigation & crash log (never sent)", "View", run = { diagnosticsOpen = true }))
         },
     )

@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- In-app GitHub Releases APK update installer (M5). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Lets the Settings rollback flow open Fire OS's native uninstall confirmation. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- Lets the hourly sports guide job survive a restart of the stick. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 

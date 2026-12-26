@@ -387,6 +387,100 @@ class UpdateCheckerTest {
         assertTrue(tempDir.listFiles().orEmpty().isEmpty())
     }
 
+    @Test
+    fun `recordCurrentVersion saves previous version on upgrade only`() {
+        val prefs = InMemoryPrefs()
+        val v29 = UpdateChecker(prefs = prefs, currentVersion = "0.2.9", requireHttps = false)
+        v29.recordCurrentVersion()
+        assertNull(v29.lastKnownGoodVersion())
+
+        val v30 = UpdateChecker(prefs = prefs, currentVersion = "0.3.0", requireHttps = false)
+        v30.recordCurrentVersion()
+        assertEquals("0.2.9", v30.lastKnownGoodVersion())
+
+        // Re-launching the same version keeps the previous last-known-good version intact.
+        v30.recordCurrentVersion()
+        assertEquals("0.2.9", v30.lastKnownGoodVersion())
+
+        // A rollback (downgrade) does not overwrite lastKnownGood with a newer broken version.
+        val backTo29 = UpdateChecker(prefs = prefs, currentVersion = "0.2.9", requireHttps = false)
+        backTo29.recordCurrentVersion()
+        assertNull(backTo29.lastKnownGoodVersion())
+    }
+
+    @Test
+    fun `listPreviousReleases returns older published releases sorted newest first and blocks HTTP when required`() {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                [
+                  {
+                    "tag_name": "v0.3.1",
+                    "draft": false,
+                    "prerelease": false,
+                    "html_url": "https://github.com/ravindren-sm/Cindercast/releases/tag/v0.3.1",
+                    "assets": [{"name": "Cindercast-v0.3.1.apk", "browser_download_url": "https://objects.example.test/v0.3.1.apk"}]
+                  },
+                  {
+                    "tag_name": "v0.2.8",
+                    "draft": false,
+                    "prerelease": false,
+                    "html_url": "https://github.com/ravindren-sm/Cindercast/releases/tag/v0.2.8",
+                    "assets": [{"name": "Cindercast-v0.2.8.apk", "browser_download_url": "https://objects.example.test/v0.2.8.apk"}]
+                  },
+                  {
+                    "tag_name": "v0.2.9",
+                    "draft": false,
+                    "prerelease": false,
+                    "html_url": "https://github.com/ravindren-sm/Cindercast/releases/tag/v0.2.9",
+                    "assets": [{"name": "Cindercast-v0.2.9.apk", "browser_download_url": "https://objects.example.test/v0.2.9.apk"}]
+                  },
+                  {
+                    "tag_name": "v0.2.7-rc1",
+                    "draft": false,
+                    "prerelease": true,
+                    "html_url": "https://github.com/ravindren-sm/Cindercast/releases/tag/v0.2.7-rc1",
+                    "assets": [{"name": "Cindercast-v0.2.7.apk", "browser_download_url": "https://objects.example.test/v0.2.7.apk"}]
+                  },
+                  {
+                    "tag_name": "v0.2.6",
+                    "draft": true,
+                    "prerelease": false,
+                    "html_url": "https://github.com/ravindren-sm/Cindercast/releases/tag/v0.2.6",
+                    "assets": [{"name": "Cindercast-v0.2.6.apk", "browser_download_url": "https://objects.example.test/v0.2.6.apk"}]
+                  },
+                  {
+                    "tag_name": "v0.2.5",
+                    "draft": false,
+                    "prerelease": false,
+                    "html_url": "https://github.com/ravindren-sm/Cindercast/releases/tag/v0.2.5",
+                    "assets": []
+                  }
+                ]
+                """.trimIndent(),
+            ),
+        )
+
+        val checker = UpdateChecker(
+            prefs = InMemoryPrefs(),
+            currentVersion = "0.3.0",
+            releasesApiUrl = server.url("/repos/ravindren-sm/Cindercast/releases?per_page=10").toString(),
+            requireHttps = false,
+        )
+        val res = checker.listPreviousReleases()
+        assertTrue(res is PreviousReleasesResult.Ready)
+        val versions = (res as PreviousReleasesResult.Ready).releases.map { it.version }
+        assertEquals(listOf("v0.2.9", "v0.2.8"), versions)
+
+        val httpsOnly = UpdateChecker(
+            prefs = InMemoryPrefs(),
+            currentVersion = "0.3.0",
+            releasesApiUrl = server.url("/repos/ravindren-sm/Cindercast/releases?per_page=10").toString(),
+            requireHttps = true,
+        )
+        assertTrue(httpsOnly.listPreviousReleases() is PreviousReleasesResult.Failed)
+    }
+
     private class InMemoryPrefs : SharedPreferences {
         private val values = HashMap<String, Any?>()
 

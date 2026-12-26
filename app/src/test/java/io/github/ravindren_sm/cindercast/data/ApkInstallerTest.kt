@@ -129,4 +129,33 @@ class ApkInstallerTest {
             settingsMissing,
         )
     }
+
+    @Test
+    fun `uninstallIntent targets app package with ACTION_DELETE`() {
+        val intent = ApkInstaller.uninstallIntent(app)
+        assertEquals(Intent.ACTION_DELETE, intent.action)
+        assertEquals(Uri.parse("package:${app.packageName}"), intent.data)
+        assertTrue((intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+    }
+
+    @Test
+    fun `launchUninstall starts uninstall confirmation and handles missing handler`() {
+        val result = ApkInstaller.launchUninstall(app)
+        assertEquals(InstallLaunchResult.LaunchedInstaller, result)
+        val started = Shadows.shadowOf(app).nextStartedActivity
+        assertNotNull(started)
+        assertEquals(Intent.ACTION_DELETE, started.action)
+        assertEquals(Uri.parse("package:${app.packageName}"), started.data)
+
+        val throwingContext: Context = object : ContextWrapper(app) {
+            override fun startActivity(intent: Intent?) {
+                throw ActivityNotFoundException("No uninstaller")
+            }
+        }
+        val missing = ApkInstaller.launchUninstall(throwingContext)
+        assertEquals(
+            InstallLaunchResult.Failed("Open Fire TV Settings > Applications to uninstall Cindercast."),
+            missing,
+        )
+    }
 }

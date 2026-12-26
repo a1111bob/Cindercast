@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -58,6 +59,11 @@ sealed interface DownloadResult {
     data class Failed(val message: String) : DownloadResult
 }
 
+sealed interface PreviousReleasesResult {
+    data class Ready(val releases: List<UpdateInfo>) : PreviousReleasesResult
+    data class Failed(val message: String) : PreviousReleasesResult
+}
+
 /**
  * Checks GitHub Releases for a newer version of Cindercast and downloads verified APK assets.
  * Automatic launch checks are cached for 24 hours; manual checks from Settings bypass the cache.
@@ -69,6 +75,7 @@ class UpdateChecker(
     private val apiUrl: String = API_URL,
     private val httpClient: OkHttpClient = client,
     private val requireHttps: Boolean = true,
+    private val releasesApiUrl: String = RELEASES_API_URL,
 ) {
     private val effectiveClient: OkHttpClient = if (requireHttps) {
         httpClient.newBuilder()
@@ -82,6 +89,81 @@ class UpdateChecker(
             .build()
     } else {
         httpClient
+    }
+
+    /** Records the running version so upgrades automatically preserve the previous version as last known good. */
+    fun recordCurrentVersion() {
+        val prev = prefs.getString(KEY_LAST_SEEN_VERSION, null)?.trim()
+        val editor = prefs.edit()
+        if (!prev.isNullOrEmpty() && prev != currentVersion && isNewer(currentVersion, prev)) {
+            editor.putString(KEY_LAST_GOOD_VERSION, prev)
+        }
+        editor.putString(KEY_LAST_SEEN_VERSION, currentVersion).apply()
+    }
+
+    /** Explicitly saves [version] as last known good right before installing an update. */
+    fun recordPreUpdateVersion(version: String = currentVersion) {
+        val clean = version.trim()
+        if (clean.isNotEmpty()) {
+            prefs.edit().putString(KEY_LAST_GOOD_VERSION, clean).apply()
+        }
+    }
+
+    /** Returns the recorded last-known-good version when it is strictly older than [currentVersion]. */
+    fun lastKnownGoodVersion(): String? =
+        prefs.getString(KEY_LAST_GOOD_VERSION, null)?.trim()?.takeIf {
+            it.isNotEmpty() && isNewer(currentVersion, it)
+        }
+
+    /** Fetches published, non-prerelease GitHub Releases older than [currentVersion] that include an APK asset. */
+    fun listPreviousReleases(limit: Int = 6): PreviousReleasesResult {
+        if (sanitizeAllowedUrl(releasesApiUrl) == null) {
+            return PreviousReleasesResult.Failed("Invalid releases server URL.")
+        }
+        return try {
+            val req = Request.Builder()
+                .url(releasesApiUrl)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "Cindercast/$currentVersion")
+                .build()
+            effectiveClient.newCall(req).execute().use { resp ->
+                if (requireHttps && !allHopsAreHttps(resp)) {
+                    return PreviousReleasesResult.Failed("Releases server did not use HTTPS.")
+                }
+                if (resp.code == 404) {
+                    return PreviousReleasesResult.Failed("No releases were found on GitHub.")
+                }
+                if (!resp.isSuccessful) {
+                    return PreviousReleasesResult.Failed("Could not load releases (HTTP ${resp.code}).")
+                }
+                val body = resp.body?.string().orEmpty()
+                val array = json.parseToJsonElement(body) as? JsonArray
+                    ?: return PreviousReleasesResult.Failed("Unexpected response from GitHub.")
+                val releases = array.mapNotNull { elem ->
+                    val obj = elem as? JsonObject ?: return@mapNotNull null
+                    val draft = (obj["draft"] as? JsonPrimitive)?.booleanOrNull ?: false
+                    val prerelease = (obj["prerelease"] as? JsonPrimitive)?.booleanOrNull ?: false
+                    if (draft || prerelease) return@mapNotNull null
+                    val tag = (obj["tag_name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                    if (tag.isEmpty() || !isNewer(currentVersion, tag)) return@mapNotNull null
+                    val parsedAssets = parseAssets(obj["assets"] as? JsonArray)
+                    if (parsedAssets.apkUrl == null) return@mapNotNull null
+                    val htmlUrl = sanitizeAllowedUrl((obj["html_url"] as? JsonPrimitive)?.contentOrNull) ?: RELEASES_URL
+                    UpdateInfo(
+                        version = tag,
+                        releaseUrl = htmlUrl,
+                        apkUrl = parsedAssets.apkUrl,
+                        apkName = parsedAssets.apkName,
+                        apkSizeBytes = parsedAssets.apkSizeBytes,
+                        apkSha256 = parsedAssets.apkSha256,
+                        sha256Url = parsedAssets.sha256Url,
+                    )
+                }.sortedWith { a, b -> compareVersions(b.version, a.version) }.take(limit.coerceAtLeast(1))
+                PreviousReleasesResult.Ready(releases)
+            }
+        } catch (_: Exception) {
+            PreviousReleasesResult.Failed("Could not reach GitHub.")
+        }
     }
 
     fun check(force: Boolean = false): UpdateStatus {
@@ -336,6 +418,7 @@ class UpdateChecker(
         const val REPO_URL = "https://github.com/ravindren-sm/Cindercast"
         const val RELEASES_URL = "$REPO_URL/releases"
         private const val API_URL = "https://api.github.com/repos/ravindren-sm/Cindercast/releases/latest"
+        private const val RELEASES_API_URL = "https://api.github.com/repos/ravindren-sm/Cindercast/releases?per_page=10"
         private const val CHECK_INTERVAL_MS = 24L * 3600 * 1000
         private const val KEY_CHECKED_AT = "update_checked_at"
         private const val KEY_LATEST_TAG = "update_latest_tag"
@@ -345,6 +428,8 @@ class UpdateChecker(
         private const val KEY_APK_SIZE = "update_apk_size"
         private const val KEY_APK_SHA256 = "update_apk_sha256"
         private const val KEY_SHA256_URL = "update_sha256_url"
+        private const val KEY_LAST_SEEN_VERSION = "update_last_seen_version"
+        private const val KEY_LAST_GOOD_VERSION = "update_last_good_version"
 
         private val ZIP_MAGIC = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
         private val HEX_64 = Regex("^[0-9a-fA-F]{64}$")
@@ -355,19 +440,22 @@ class UpdateChecker(
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
 
-        fun isNewer(remoteTag: String, localVersion: String): Boolean {
+        fun compareVersions(a: String, b: String): Int {
             fun parts(v: String) = v.trim().removePrefix("v").removePrefix("V")
                 .substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-            val r = parts(remoteTag)
-            val l = parts(localVersion)
-            val len = maxOf(r.size, l.size)
+            val pa = parts(a)
+            val pb = parts(b)
+            val len = maxOf(pa.size, pb.size)
             for (i in 0 until len) {
-                val rv = r.getOrElse(i) { 0 }
-                val lv = l.getOrElse(i) { 0 }
-                if (rv != lv) return rv > lv
+                val av = pa.getOrElse(i) { 0 }
+                val bv = pb.getOrElse(i) { 0 }
+                if (av != bv) return av.compareTo(bv)
             }
-            return false
+            return 0
         }
+
+        fun isNewer(remoteTag: String, localVersion: String): Boolean =
+            compareVersions(remoteTag, localVersion) > 0
 
         internal fun normalizeSha256(raw: String?): String? {
             val cleaned = raw?.trim().orEmpty()

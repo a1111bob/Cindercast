@@ -48,6 +48,22 @@ object ApkInstaller {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
+    fun uninstallIntent(context: Context): Intent {
+        return Intent(
+            Intent.ACTION_DELETE,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    fun launchUninstall(context: Context): InstallLaunchResult {
+        return try {
+            context.startActivity(uninstallIntent(context))
+            InstallLaunchResult.LaunchedInstaller
+        } catch (_: ActivityNotFoundException) {
+            InstallLaunchResult.Failed("Open Fire TV Settings > Applications to uninstall Cindercast.")
+        }
+    }
+
     fun launchInstall(context: Context, apkFile: File): InstallLaunchResult {
         if (!canInstallPackages(context)) {
             return try {
