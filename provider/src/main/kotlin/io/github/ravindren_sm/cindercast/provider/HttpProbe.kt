@@ -47,10 +47,15 @@ class HttpProbe internal constructor(
     /** [bodyLimit] replaces the usual response size cap for this one call (for the rare answer that is known to be large). */
     fun send(request: ProbeRequest, bodyLimit: Int = maxBodyBytes): ProbeOutcome {
         budget.acquire()
-        val builder = Request.Builder().url(request.url).method(request.method, null)
-        request.headers.forEach { (name, value) -> builder.header(name, value) }
+        val built = try {
+            val builder = Request.Builder().url(request.url).method(request.method, null)
+            request.headers.forEach { (name, value) -> builder.header(name, value) }
+            builder.build()
+        } catch (_: IllegalArgumentException) {
+            return ProbeOutcome.Failure(request, IOException("Invalid request URL or header"))
+        }
         return try {
-            client.newCall(builder.build()).execute().use { response ->
+            client.newCall(built).execute().use { response ->
                 val body = response.body?.byteStream()?.use { readUpTo(it, bodyLimit) } ?: ByteArray(0)
                 val tls = response.handshake?.let { hs ->
                     val leaf = hs.peerCertificates.firstOrNull() as? X509Certificate
@@ -82,10 +87,15 @@ class HttpProbe internal constructor(
      */
     fun sendStreaming(request: ProbeRequest, read: (java.io.InputStream) -> Unit): ProbeOutcome {
         budget.acquire()
-        val builder = Request.Builder().url(request.url).method(request.method, null)
-        request.headers.forEach { (name, value) -> builder.header(name, value) }
+        val built = try {
+            val builder = Request.Builder().url(request.url).method(request.method, null)
+            request.headers.forEach { (name, value) -> builder.header(name, value) }
+            builder.build()
+        } catch (_: IllegalArgumentException) {
+            return ProbeOutcome.Failure(request, IOException("Invalid request URL or header"))
+        }
         return try {
-            client.newBuilder().callTimeout(STREAMING_TIMEOUT_SECONDS, TimeUnit.SECONDS).build().newCall(builder.build()).execute().use { response ->
+            client.newBuilder().callTimeout(STREAMING_TIMEOUT_SECONDS, TimeUnit.SECONDS).build().newCall(built).execute().use { response ->
                 val head = java.io.ByteArrayOutputStream()
                 response.body?.byteStream()?.use { raw ->
                     read(object : java.io.FilterInputStream(raw) {
@@ -109,7 +119,11 @@ class HttpProbe internal constructor(
      * server; API calls keep using [send], which never follows redirects.
      * Stops early at a non-redirect, a failure, a missing Location, or a non-http(s) target.
      */
-    fun sendFollowingRedirects(request: ProbeRequest, maxHops: Int): List<ProbeOutcome> {
+    fun sendFollowingRedirects(
+        request: ProbeRequest,
+        maxHops: Int,
+        allowHttpsDowngrade: Boolean = false,
+    ): List<ProbeOutcome> {
         require(maxHops in 0..MAX_REDIRECT_HOPS) { "maxHops must be 0..$MAX_REDIRECT_HOPS" }
         val outcomes = mutableListOf(send(request))
         var hops = 0
@@ -117,12 +131,38 @@ class HttpProbe internal constructor(
             val last = outcomes.last() as? ProbeOutcome.Response ?: break
             if (last.status !in 300..399) break
             val location = last.header("Location")?.trim()?.takeIf { it.isNotEmpty() } ?: break
-            val next = try { java.net.URI(last.request.url).resolve(location) } catch (_: Exception) { break }
-            if (next.scheme?.lowercase() !in setOf("http", "https")) break
+            val prev = try { java.net.URI(last.request.url) } catch (_: Exception) { break }
+            val next = try { prev.resolve(location) } catch (_: Exception) { break }
+            val prevScheme = prev.scheme?.lowercase() ?: break
+            val nextScheme = next.scheme?.lowercase() ?: break
+            if (nextScheme !in setOf("http", "https")) break
+            if (!allowHttpsDowngrade && prevScheme == "https" && nextScheme == "http") break
+            val crossOrigin = !sameOrigin(prev, next)
+            val nextHeaders = if (crossOrigin) {
+                last.request.headers.filterKeys { it.lowercase() !in SENSITIVE_REDIRECT_HEADERS }
+            } else {
+                last.request.headers
+            }
             hops++
-            outcomes += send(last.request.copy(url = next.toString(), purpose = "redirect hop $hops of ${last.request.purpose}"))
+            outcomes += send(
+                last.request.copy(
+                    url = next.toString(),
+                    headers = nextHeaders,
+                    purpose = "redirect hop $hops of ${last.request.purpose}",
+                ),
+            )
         }
         return outcomes
+    }
+
+    private fun sameOrigin(a: java.net.URI, b: java.net.URI): Boolean {
+        val sa = a.scheme?.lowercase() ?: return false
+        val sb = b.scheme?.lowercase() ?: return false
+        val ha = a.host?.lowercase() ?: return false
+        val hb = b.host?.lowercase() ?: return false
+        val pa = if (a.port > 0) a.port else if (sa == "https") 443 else 80
+        val pb = if (b.port > 0) b.port else if (sb == "https") 443 else 80
+        return sa == sb && ha == hb && pa == pb
     }
 
     companion object {
@@ -142,6 +182,7 @@ class HttpProbe internal constructor(
         private const val STREAMING_TIMEOUT_SECONDS = 60L
         /** Upper bound for [sendFollowingRedirects]. */
         const val MAX_REDIRECT_HOPS = 2
+        private val SENSITIVE_REDIRECT_HEADERS = setOf("authorization", "cookie", "referer", "proxy-authorization")
 
         internal fun defaultClient(interceptors: List<Interceptor> = emptyList()): OkHttpClient = OkHttpClient.Builder()
             .retryOnConnectionFailure(false)

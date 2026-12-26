@@ -83,4 +83,31 @@ class AppDiagnosticsTest {
         val entries = AppDiagnostics.entries()
         assertTrue(entries.any { it.category == DiagCategory.FALLBACK && it.message.contains("id=1") && it.message.contains("next=2") })
     }
+
+    @Test fun `redact masks rtmp, ipv6, dash and encoded macs, cookies, json secrets, and registered host`() {
+        AppDiagnostics.registerSensitiveHost("secret-portal.example.test")
+        AppDiagnostics.registerSensitiveMac("00:1A:79:12:34:56")
+        val raw = "UnknownHostException: secret-portal.example.test rtmp://stream.test/live " +
+            "addr=2001:db8:85a3::8a2e:370:7334 dash=00-1A-79-AA-BB-CC enc=00%3A1A%3A79%3ADD%3AEE%3AFF " +
+            "compact=001A79123456 sn=SN999 device_id=DEV111 signature=SIG222\n" +
+            "Cookie: session=abc999\n" +
+            """{"token":"tok_xyz","cmd":"ffmpeg http://x/y"}"""
+        val clean = AppDiagnostics.redact(raw)
+
+        for (secret in listOf(
+            "secret-portal.example.test",
+            "rtmp://stream.test/live",
+            "2001:db8:85a3::8a2e:370:7334",
+            "00-1A-79-AA-BB-CC",
+            "00%3A1A%3A79%3ADD%3AEE%3AFF",
+            "001A79123456",
+            "SN999",
+            "DEV111",
+            "SIG222",
+            "session=abc999",
+            "tok_xyz",
+        )) {
+            assertFalse("Expected '$secret' to be redacted in: $clean", clean.contains(secret))
+        }
+    }
 }

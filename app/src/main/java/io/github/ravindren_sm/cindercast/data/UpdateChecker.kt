@@ -81,8 +81,9 @@ class UpdateChecker(
         httpClient.newBuilder()
             .followSslRedirects(false)
             .addNetworkInterceptor { chain ->
-                if (!chain.request().url.isHttps) {
-                    throw IOException("Non-HTTPS request blocked.")
+                val url = chain.request().url
+                if (!url.isHttps || url.host.lowercase() !in ALLOWED_HOSTS) {
+                    throw IOException("Disallowed update host or non-HTTPS request.")
                 }
                 chain.proceed(chain.request())
             }
@@ -136,7 +137,7 @@ class UpdateChecker(
                 if (!resp.isSuccessful) {
                     return PreviousReleasesResult.Failed("Could not load releases (HTTP ${resp.code}).")
                 }
-                val body = resp.body?.string().orEmpty()
+                val body = resp.body?.byteStream()?.use { readCappedString(it, MAX_JSON_BYTES) }.orEmpty()
                 val array = json.parseToJsonElement(body) as? JsonArray
                     ?: return PreviousReleasesResult.Failed("Unexpected response from GitHub.")
                 val releases = array.mapNotNull { elem ->
@@ -204,7 +205,7 @@ class UpdateChecker(
                 // GitHub answers 404 when a repository has no published release.
                 if (resp.code == 404) return UpdateStatus.Failed("No release has been published on GitHub yet.")
                 if (!resp.isSuccessful) return UpdateStatus.Failed("Could not check GitHub (HTTP ${resp.code}).")
-                val body = resp.body?.string().orEmpty()
+                val body = resp.body?.byteStream()?.use { readCappedString(it, MAX_JSON_BYTES) }.orEmpty()
                 val obj = json.parseToJsonElement(body) as? JsonObject
                     ?: return UpdateStatus.Failed("Unexpected response from GitHub.")
                 val tag = (obj["tag_name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
@@ -293,9 +294,13 @@ class UpdateChecker(
                             val read = input.read(buffer)
                             if (read < 0) break
                             if (read == 0) continue
+                            bytesReadTotal += read
+                            if (bytesReadTotal > MAX_APK_BYTES) {
+                                partFile.delete()
+                                return DownloadResult.Failed("Update package exceeds 100 MB limit.")
+                            }
                             output.write(buffer, 0, read)
                             digest.update(buffer, 0, read)
-                            bytesReadTotal += read
                             onProgress(bytesReadTotal, totalBytes)
                         }
                         output.fd.sync()
@@ -320,7 +325,11 @@ class UpdateChecker(
                 }
             }
 
-            if (expectedSha != null && !actualSha.equals(expectedSha, ignoreCase = true)) {
+            if (expectedSha == null) {
+                partFile.delete()
+                return DownloadResult.Failed("Release checksum is missing; refusing unverified APK.")
+            }
+            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
                 partFile.delete()
                 return DownloadResult.Failed("Update verification failed (SHA-256 mismatch).")
             }
@@ -346,7 +355,7 @@ class UpdateChecker(
             effectiveClient.newCall(req).execute().use { resp ->
                 if (requireHttps && !allHopsAreHttps(resp)) return null
                 if (!resp.isSuccessful) return null
-                parseSha256Sidecar(resp.body?.string().orEmpty())
+                parseSha256Sidecar(resp.body?.byteStream()?.use { readCappedString(it, MAX_SIDECAR_BYTES) }.orEmpty())
             }
         } catch (_: Exception) {
             null
@@ -385,10 +394,11 @@ class UpdateChecker(
         var cur: Response? = resp
         while (cur != null) {
             if (!cur.request.url.isHttps) return false
+            if (cur.request.url.host.lowercase() !in ALLOWED_HOSTS) return false
             val location = cur.header("Location")
             if (location != null && cur.isRedirect) {
                 val resolved = cur.request.url.resolve(location)
-                if (resolved == null || !resolved.isHttps) return false
+                if (resolved == null || !resolved.isHttps || resolved.host.lowercase() !in ALLOWED_HOSTS) return false
             }
             cur = cur.priorResponse
         }
@@ -400,7 +410,7 @@ class UpdateChecker(
         if (trimmed.isEmpty()) return null
         val parsed = trimmed.toHttpUrlOrNull() ?: return null
         return if (requireHttps) {
-            if (parsed.isHttps) parsed.toString() else null
+            if (parsed.isHttps && parsed.host.lowercase() in ALLOWED_HOSTS) parsed.toString() else null
         } else {
             parsed.toString()
         }
@@ -434,11 +444,37 @@ class UpdateChecker(
         private val ZIP_MAGIC = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
         private val HEX_64 = Regex("^[0-9a-fA-F]{64}$")
 
+        private val ALLOWED_HOSTS = setOf(
+            "api.github.com",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "codeload.github.com",
+        )
+        private const val MAX_APK_BYTES = 100L * 1024 * 1024
+        private const val MAX_JSON_BYTES = 1024 * 1024
+        private const val MAX_SIDECAR_BYTES = 4 * 1024
+
         private val json = Json { ignoreUnknownKeys = true }
         private val client = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
             .build()
+
+        internal fun readCappedString(input: java.io.InputStream, maxBytes: Int): String {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) throw IOException("Response exceeds size limit.")
+                out.write(buf, 0, n)
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
 
         fun compareVersions(a: String, b: String): Int {
             fun parts(v: String) = v.trim().removePrefix("v").removePrefix("V")

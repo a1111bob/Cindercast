@@ -269,7 +269,7 @@ class HouseholdKidsUiTest {
             ),
         )
         storage.saveToAppStorage(
-            BackupCodec.seal(payload, "good-pass", iterations = 1_000),
+            BackupCodec.seal(payload, "good-pass", iterations = 100_000),
             "ui-test.cindercast",
         ).getOrThrow()
 
@@ -296,7 +296,7 @@ class HouseholdKidsUiTest {
 
         // Clicking Export without passphrase shows inline validation error.
         rule.onNodeWithTag("backup-export-run").performClick()
-        rule.onNodeWithText("Enter a passphrase.").assertIsDisplayed()
+        rule.onNodeWithText("Use at least 8 characters.").assertIsDisplayed()
 
         // Switch to Restore tab and verify backup list renders.
         rule.onNodeWithTag("backup-tab-restore").performClick()

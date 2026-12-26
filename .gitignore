@@ -20,6 +20,27 @@ logcat*.txt
 *.logcat
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.pk8
+*.bks
+release.properties
+*.cindercast
+debug-log.txt
+player-log.txt
+health-log.txt
+last-crash.txt
+sports-listings.json
+nfl-listings.json
+sports-listings.sealed
+scripts/requests.log
+scripts/fail_pages
+scripts/slow
+scripts/stream_403
+scripts/stream_slow
+scripts/stream_down
 
 # Build output
 build/

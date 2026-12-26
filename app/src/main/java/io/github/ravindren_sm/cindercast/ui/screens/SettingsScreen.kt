@@ -103,6 +103,8 @@ class SettingsModel(
     val updateInstallMessage: String? = null,
     val lastKnownGoodVersion: String? = null,
     val onOpenRollback: () -> Unit = {},
+    val backgroundSportsGuide: Boolean = false,
+    val onToggleBackgroundSportsGuide: () -> Unit = {},
     val appearance: AppearanceSettings = AppearanceSettings.DEFAULT,
     val onSelectStylePreset: (StylePreset) -> Unit = {},
     val onSelectNavLayout: (NavLayout) -> Unit = {},
@@ -207,6 +209,7 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
             if (!model.imdbOffered) null else Row_("What is downloaded", "IMDb's free ratings file (about 8 MB) comes to this device. Nothing about you or your titles is sent.", "", run = {}),
             if (!model.imdbOffered) null else Row_("Credit", io.github.ravindren_sm.cindercast.data.imdb.ImdbRatings.CREDIT, "", run = {}),
             if (!model.imdbOffered) null else Row_("Ratings on this device", "%,d of %,d titles with an IMDb id".format(model.imdbScored, model.imdbWithId), "Remove", "Remove the IMDb ratings from this device?", enabled = model.imdbScored > 0, run = model.onClearImdb),
+            Row_("Background sports guide refresh", if (model.backgroundSportsGuide) "On (hourly 7 AM–11 PM when closed)" else "Off", if (model.backgroundSportsGuide) "Turn off" else "Turn on", run = model.onToggleBackgroundSportsGuide),
             Row_("Poster cache", "${model.posterCacheMb} MB in use", "Clear", enabled = model.posterCacheMb > 0, run = model.onClearPosterCache),
         ),
         "Backup & Restore" to listOf(
@@ -328,7 +331,7 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
                         Text("Cindercast ${model.version}", style = Tokens.Body, color = Tokens.TextPrimary)
                         Text("MIT licence", style = Tokens.Body, color = Tokens.TextSecondary)
                     }
-                    Text("Your portal details, favorites and history stay on this device. Nothing is sent anywhere except to your portal and, only if you add a key above, title names and years to themoviedb.org.", style = Tokens.Body, color = Tokens.TextSecondary)
+                    Text("Your portal details, favorites and history stay on this device. Optional network requests go only to your portal, GitHub (update checks), Open-Meteo (only if you set a weather location), and themoviedb.org (only if you add a key).", style = Tokens.Body, color = Tokens.TextSecondary)
                     Text("This product uses the TMDB API but is not endorsed or certified by TMDB.", style = Tokens.Body, color = Tokens.TextSecondary)
                 }
             }

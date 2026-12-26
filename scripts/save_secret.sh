@@ -24,10 +24,11 @@ ESCAPED=${VALUE//\'/\'\\\'\'}
 
 # Replace an existing entry for this name, then append the new one.
 TMP="$(mktemp "$DIR/.tmp.XXXXXX")"
-grep -v "^${NAME}=" "$FILE" > "$TMP" || true
+trap 'rm -f "${TMP:-}"' EXIT INT TERM
+grep -Ev "^(export[[:space:]]+)?${NAME}=" "$FILE" > "$TMP" || true
 printf "%s='%s'\n" "$NAME" "$ESCAPED" >> "$TMP"
 mv "$TMP" "$FILE"; chmod 600 "$FILE"
-unset VALUE ESCAPED
+unset VALUE ESCAPED TMP
 
 echo "Saved $NAME to $FILE (mode 600). Names stored:"
 cut -d= -f1 "$FILE"

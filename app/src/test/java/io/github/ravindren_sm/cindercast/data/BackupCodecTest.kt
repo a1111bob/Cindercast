@@ -91,8 +91,8 @@ class BackupCodecTest {
         assertFalse(str.contains("00:1A:79:00:00:01"))
         assertFalse(str.contains("example-tmdb-key-000"))
 
-        val sealed = BackupCodec.seal(payload, "correct-horse-battery-staple", iterations = 1_000)
-        assertEquals("CCBK1", String(sealed.copyOfRange(0, 5), Charsets.US_ASCII))
+        val sealed = BackupCodec.seal(payload, "correct-horse-battery-staple", iterations = 100_000)
+        assertEquals("CCBK2", String(sealed.copyOfRange(0, 5), Charsets.US_ASCII))
 
         val opened = BackupCodec.open(sealed, "correct-horse-battery-staple")
         assertEquals(1, opened.version)
@@ -125,7 +125,7 @@ class BackupCodecTest {
     fun `wrong passphrase or any tampered byte throws SealedBoxException`() = runBlocking {
         repo.create("Alex", 0, isKids = false)
         val payload = BackupPayload(exportedAtMs = 1_000L, profileSnapshot = repo.exportSnapshot())
-        val sealed = BackupCodec.seal(payload, "my-secret-pass", iterations = 1_000)
+        val sealed = BackupCodec.seal(payload, "my-secret-pass", iterations = 100_000)
 
         fun assertRejected(block: () -> Unit) {
             val threw = try { block(); false } catch (_: SealedBoxException) { true }
@@ -149,7 +149,7 @@ class BackupCodecTest {
     fun `BackupStorage writes, lists, and loads backups and handles missing SAF safely`() = runBlocking {
         repo.create("Alex", 0, isKids = false)
         val payload = BackupPayload(exportedAtMs = 1_700_000_000_000L, profileSnapshot = repo.exportSnapshot())
-        val bytes = BackupCodec.seal(payload, "pass1234", iterations = 1_000)
+        val bytes = BackupCodec.seal(payload, "pass1234", iterations = 100_000)
 
         val storage = BackupStorage(context)
         storage.appBackupsDir().deleteRecursively()
@@ -166,5 +166,29 @@ class BackupCodecTest {
 
         // Stripped Fire TV build without DocumentsUI throws ActivityNotFoundException -> caught safely.
         assertFalse(storage.launchSafSafely { throw ActivityNotFoundException("No DocumentsUI") })
+    }
+
+    @Test
+    fun `BackupCodec enforces 8-char passphrase, 100k open floor, filename sanitization, and 16 MB read cap`() = runBlocking {
+        repo.create("Alex", 0, isKids = false)
+        val payload = BackupPayload(exportedAtMs = 1_000L, profileSnapshot = repo.exportSnapshot())
+        val shortRejected = try {
+            BackupCodec.seal(payload, "short", iterations = 100_000); false
+        } catch (_: IllegalArgumentException) { true }
+        assertTrue(shortRejected)
+
+        val lowIter = BackupCodec.seal(payload, "valid-pass-123", iterations = 1_000)
+        val floorRejected = try {
+            BackupCodec.open(lowIter, "valid-pass-123"); false
+        } catch (_: SealedBoxException) { true }
+        assertTrue(floorRejected)
+        assertEquals("Alex", BackupCodec.open(lowIter, "valid-pass-123", minIterations = 1_000).profileSnapshot.profiles.single().name)
+
+        val storage = BackupStorage(context)
+        assertEquals("safe.cindercast", storage.ensureExtension("../../evil/safe"))
+        val oversizedRejected = try {
+            BackupStorage.readBytesBounded(ByteArray(32).inputStream(), maxBytes = 16); false
+        } catch (_: java.io.IOException) { true }
+        assertTrue(oversizedRejected)
     }
 }

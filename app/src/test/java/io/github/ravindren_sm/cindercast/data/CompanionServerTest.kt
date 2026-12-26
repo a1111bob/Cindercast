@@ -49,26 +49,30 @@ class CompanionServerTest {
         val portalServer = CompanionServer(
             mode = CompanionMode.PORTAL,
             port = 0,
-            pairingCode = "4821",
+            initialPairingCode = "482109",
         ).also { server = it }
         val status = portalServer.start() as CompanionStatus.Running
-        assertEquals("4821", status.pairingCode)
+        assertEquals("482109", status.pairingCode)
 
         val portalHtml = client.newCall(
             Request.Builder().url("http://127.0.0.1:${portalServer.actualPort}/").get().build(),
         ).execute().use { resp ->
             assertEquals(200, resp.code)
+            assertEquals("nosniff", resp.header("X-Content-Type-Options"))
+            assertEquals("DENY", resp.header("X-Frame-Options"))
+            assertEquals("no-store", resp.header("Cache-Control"))
             resp.body!!.string()
         }
         assertTrue(portalHtml.contains("name=\"portalUrl\""))
         assertTrue(portalHtml.contains("name=\"mac\""))
         assertTrue(portalHtml.contains("name=\"pairingCode\""))
+        assertTrue(portalHtml.contains("maxlength=\"6\""))
         portalServer.stop()
 
         val tmdbServer = CompanionServer(
             mode = CompanionMode.TMDB,
             port = 0,
-            pairingCode = "9137",
+            initialPairingCode = "913742",
         ).also { server = it }
         tmdbServer.start()
         val tmdbHtml = client.newCall(
@@ -90,7 +94,7 @@ class CompanionServerTest {
         val s = CompanionServer(
             mode = CompanionMode.PORTAL,
             port = 0,
-            pairingCode = "2468",
+            initialPairingCode = "246813",
             verifyPortal = {
                 verifierCalls.incrementAndGet()
                 if (allowVerify) TestResult.Success("2028-01-01", 42L)
@@ -108,7 +112,7 @@ class CompanionServerTest {
         val badInputResp = client.newCall(
             Request.Builder().url("$baseUrl/submit").post(
                 FormBody.Builder()
-                    .add("pairingCode", "2468")
+                    .add("pairingCode", "246813")
                     .add("portalUrl", "ftp://bad.example.test")
                     .add("mac", "bad")
                     .build(),
@@ -122,7 +126,7 @@ class CompanionServerTest {
         val failVerifyResp = client.newCall(
             Request.Builder().url("$baseUrl/submit").post(
                 FormBody.Builder()
-                    .add("pairingCode", "2468")
+                    .add("pairingCode", "246813")
                     .add("portalUrl", "http://portal.example.test/c/")
                     .add("mac", "00:1A:79:00:00:01")
                     .build(),
@@ -140,7 +144,7 @@ class CompanionServerTest {
         val okResp = client.newCall(
             Request.Builder().url("$baseUrl/submit").post(
                 FormBody.Builder()
-                    .add("pairingCode", "2468")
+                    .add("pairingCode", "246813")
                     .add("portalUrl", "http://portal.example.test/c/")
                     .add("mac", "00:1a:79:00:00:01")
                     .build(),
@@ -162,7 +166,7 @@ class CompanionServerTest {
         val s = CompanionServer(
             mode = CompanionMode.TMDB,
             port = 0,
-            pairingCode = "1357",
+            initialPairingCode = "135792",
             onTmdbAccepted = { key ->
                 accepted = key
                 Result.success(Unit)
@@ -173,15 +177,23 @@ class CompanionServerTest {
 
         val blankResp = client.newCall(
             Request.Builder().url("$baseUrl/submit").post(
-                FormBody.Builder().add("pairingCode", "1357").add("tmdbKey", "   ").build(),
+                FormBody.Builder().add("pairingCode", "135792").add("tmdbKey", "   ").build(),
             ).build(),
         ).execute()
         assertEquals(422, blankResp.code)
         assertEquals(null, accepted)
 
+        val badCharsResp = client.newCall(
+            Request.Builder().url("$baseUrl/submit").post(
+                FormBody.Builder().add("pairingCode", "135792").add("tmdbKey", "bad key with spaces!").build(),
+            ).build(),
+        ).execute()
+        assertEquals(422, badCharsResp.code)
+        assertEquals(null, accepted)
+
         val okResp = client.newCall(
             Request.Builder().url("$baseUrl/submit").post(
-                FormBody.Builder().add("pairingCode", "1357").add("tmdbKey", "example-tmdb-key-123").build(),
+                FormBody.Builder().add("pairingCode", "135792").add("tmdbKey", "example-tmdb-key-123").build(),
             ).build(),
         ).execute()
         val okBody = okResp.body!!.string()
@@ -191,21 +203,41 @@ class CompanionServerTest {
     }
 
     @Test
-    fun `pairing code locks out for 60s with HTTP 429 after 5 wrong attempts`() {
+    fun `pairing code locks out for 60s with HTTP 429, rotates after cooldown, and rejects cross-origin CSRF`() {
         val now = AtomicLong(1_000_000L)
         val s = CompanionServer(
             mode = CompanionMode.TMDB,
             port = 0,
-            pairingCode = "7777",
+            initialPairingCode = "777777",
             nowMillis = { now.get() },
         ).also { server = it }
         s.start()
         val submitUrl = "http://127.0.0.1:${s.actualPort}/submit"
 
+        // Cross-origin Origin header is blocked with 403.
+        val csrfResp = client.newCall(
+            Request.Builder().url(submitUrl)
+                .header("Origin", "http://evil.example.test")
+                .post(FormBody.Builder().add("pairingCode", "777777").add("tmdbKey", "example-valid-tmdb-key-01").build())
+                .build(),
+        ).execute()
+        assertEquals(403, csrfResp.code)
+
+        // Mismatched Host header is blocked with 403 (DNS rebinding guard).
+        Socket("127.0.0.1", s.actualPort).use { raw ->
+            raw.soTimeout = 3_000
+            val body = "pairingCode=777777&tmdbKey=example-valid-tmdb-key-01"
+            val req = "POST /submit HTTP/1.1\r\nHost: attacker.example.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${body.length}\r\n\r\n$body"
+            raw.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
+            raw.getOutputStream().flush()
+            val statusLine = raw.getInputStream().bufferedReader().readLine().orEmpty()
+            assertTrue("Expected 403 for bad Host, got: $statusLine", statusLine.contains("403"))
+        }
+
         repeat(4) {
             val r = client.newCall(
                 Request.Builder().url(submitUrl).post(
-                    FormBody.Builder().add("pairingCode", "0000").add("tmdbKey", "k").build(),
+                    FormBody.Builder().add("pairingCode", "000000").add("tmdbKey", "example-valid-tmdb-key-01").build(),
                 ).build(),
             ).execute()
             assertEquals(403, r.code)
@@ -213,7 +245,7 @@ class CompanionServerTest {
         // 5th wrong attempt triggers 60s lockout (429).
         val fifth = client.newCall(
             Request.Builder().url(submitUrl).post(
-                FormBody.Builder().add("pairingCode", "0000").add("tmdbKey", "k").build(),
+                FormBody.Builder().add("pairingCode", "000000").add("tmdbKey", "example-valid-tmdb-key-01").build(),
             ).build(),
         ).execute()
         assertEquals(429, fifth.code)
@@ -222,16 +254,23 @@ class CompanionServerTest {
         now.addAndGet(30_000L)
         val locked = client.newCall(
             Request.Builder().url(submitUrl).post(
-                FormBody.Builder().add("pairingCode", "7777").add("tmdbKey", "k").build(),
+                FormBody.Builder().add("pairingCode", "777777").add("tmdbKey", "example-valid-tmdb-key-01").build(),
             ).build(),
         ).execute()
         assertEquals(429, locked.code)
 
-        // After 60s cooldown expires, right code succeeds.
+        // After 60s cooldown expires, pairing code rotates and the rotated code succeeds.
         now.addAndGet(31_000L)
+        client.newCall(
+            Request.Builder().url(submitUrl).post(
+                FormBody.Builder().add("pairingCode", "000000").add("tmdbKey", "example-valid-tmdb-key-01").build(),
+            ).build(),
+        ).execute().close()
+        val rotated = s.pairingCode
+        assertEquals(6, rotated.length)
         val unlocked = client.newCall(
             Request.Builder().url(submitUrl).post(
-                FormBody.Builder().add("pairingCode", "7777").add("tmdbKey", "k").build(),
+                FormBody.Builder().add("pairingCode", rotated).add("tmdbKey", "example-valid-tmdb-key-01").build(),
             ).build(),
         ).execute()
         assertEquals(200, unlocked.code)
@@ -239,7 +278,7 @@ class CompanionServerTest {
 
     @Test
     fun `oversized headers and bodies are rejected cleanly`() {
-        val s = CompanionServer(mode = CompanionMode.TMDB, port = 0, pairingCode = "1111").also { server = it }
+        val s = CompanionServer(mode = CompanionMode.TMDB, port = 0, initialPairingCode = "111111").also { server = it }
         s.start()
 
         // Oversized body (> 16 KB) -> 413.

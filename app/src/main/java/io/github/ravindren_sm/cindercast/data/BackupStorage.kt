@@ -51,8 +51,10 @@ class BackupStorage(
     }
 
     fun ensureExtension(name: String): String {
-        val clean = name.trim().ifEmpty { "cindercast-backup" }
-        return if (clean.endsWith(EXTENSION, ignoreCase = true)) clean else "$clean$EXTENSION"
+        val base = File(name.trim().replace('\\', '/')).name
+        val sanitized = base.replace(Regex("[^A-Za-z0-9._-]"), "_").trimStart('.')
+            .ifEmpty { "cindercast-backup" }
+        return if (sanitized.endsWith(EXTENSION, ignoreCase = true)) sanitized else "$sanitized$EXTENSION"
     }
 
     /** Saves [bytes] to `Downloads/Cindercast/` (API 29+) with fallback to [saveToAppStorage] when needed. */
@@ -156,7 +158,8 @@ class BackupStorage(
 
     fun load(entry: BackupEntry): Result<ByteArray> = when (val loc = entry.location) {
         is BackupLocation.AppFile -> try {
-            Result.success(loc.file.readBytes())
+            val bytes = loc.file.inputStream().use { readBytesBounded(it, MAX_BACKUP_BYTES) }
+            Result.success(bytes)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -166,7 +169,7 @@ class BackupStorage(
 
     fun loadUri(uri: Uri): Result<ByteArray> {
         return try {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            val bytes = context.contentResolver.openInputStream(uri)?.use { readBytesBounded(it, MAX_BACKUP_BYTES) }
                 ?: return Result.failure(IOException("Could not read selected backup file."))
             Result.success(bytes)
         } catch (e: Exception) {
@@ -269,5 +272,22 @@ class BackupStorage(
         const val EXTENSION = ".cindercast"
         const val MIME_TYPE = "application/octet-stream"
         const val DOWNLOADS_SUBDIR = "Cindercast"
+        const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
+
+        internal fun readBytesBounded(input: java.io.InputStream, maxBytes: Int = MAX_BACKUP_BYTES): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IOException("Backup file exceeds ${maxBytes / (1024 * 1024)} MB limit.")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
     }
 }

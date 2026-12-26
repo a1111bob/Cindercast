@@ -31,7 +31,7 @@ Control files, created in --dir (default: the folder of this script); delete the
 requests.log in --dir records type/action/genre/page and stream hits only: no headers, no addresses.
 All of these are scratch files: delete them when done.
 """
-import argparse, json, os, struct, time, zlib
+import argparse, json, os, re, struct, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -41,7 +41,7 @@ ARGS = None
 
 
 def total_for(genre):
-    return 120 if genre == "*" else 20 + int(genre) * 3
+    return 120 if genre == "*" else 20 + safe_int(genre) * 3
 
 
 def channels_page(genre, page):
@@ -155,9 +155,27 @@ def flag(name):
     return os.path.exists(os.path.join(ARGS.dir, name))
 
 
+LOG_LOCK = __import__("threading").Lock()
+
 def log(line):
-    with open(os.path.join(ARGS.dir, "requests.log"), "a") as f:
-        f.write(f"{time.strftime('%H:%M:%S')} {line}\n")
+    clean = re.sub(r"[\r\n]+", " ", str(line))
+    with LOG_LOCK:
+        with open(os.path.join(ARGS.dir, "requests.log"), "a") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {clean}\n")
+
+
+def safe_int(val, default=1):
+    try:
+        return max(1, int(val))
+    except (TypeError, ValueError):
+        return default
+
+
+def safe_host(raw_host):
+    h = (raw_host or "").strip()
+    if re.match(r"^[A-Za-z0-9.\[\]:-]+$", h):
+        return h
+    return f"127.0.0.1:{ARGS.port}"
 
 
 class H(BaseHTTPRequestHandler):
@@ -189,11 +207,13 @@ class H(BaseHTTPRequestHandler):
         if rng.startswith("bytes="):
             a, _, b = rng[6:].partition("-")
             try:
-                start = int(a) if a else 0
-                end = min(int(b), size - 1) if b else size - 1
-                code = 206
+                req_start = int(a) if a else 0
+                req_end = min(int(b), size - 1) if b else size - 1
             except ValueError:
-                start, end, code = 0, size - 1, 200
+                return self.reply(416, "invalid range")
+            if size == 0 or req_start < 0 or req_end < req_start or req_start >= size:
+                return self.reply(416, "range not satisfiable")
+            start, end, code = req_start, req_end, 206
         self.send_response(code)
         self.send_header("Content-Type", "video/mp4")
         self.send_header("Accept-Ranges", "bytes")
@@ -267,25 +287,26 @@ class H(BaseHTTPRequestHandler):
             js["data"] += [dict(c, id=f"{c['id']}-{q}", number=str(900 + 10 * i + k), name=f"{c['name']} {q}")
                            for i, c in enumerate(js["data"][:3]) for k, q in enumerate(("FHD", "4K"))]
         elif (t, a) == ("itv", "create_link"):
-            host = self.headers.get("Host", f"localhost:{ARGS.port}")
+            host = safe_host(self.headers.get("Host"))
             js = {"cmd": f"ffmpeg http://{host}/stream/test.mp4?token=faketoken", "error": ""}
         elif (t, a) == ("vod", "get_categories"):
             js = VOD_CATEGORIES
         elif (t, a) == ("vod", "get_ordered_list"):
-            host = self.headers.get("Host", f"localhost:{ARGS.port}")
+            host = safe_host(self.headers.get("Host"))
+            page = safe_int(q.get("p", "1"))
             if q.get("movie_id", "0") != "0":
-                js = vod_children(q["movie_id"], q.get("season_id", "0"), q.get("episode_id", "0"), int(q.get("p", "1") or "1"))
+                js = vod_children(q["movie_id"], q.get("season_id", "0"), q.get("episode_id", "0"), page)
             elif q.get("search"):
-                js = vod_search(q["search"], int(q.get("p", "1") or "1"), host, q.get("category", "*"))
+                js = vod_search(q["search"], page, host, q.get("category", "*"))
             else:
-                js = vod_page(q.get("category", "*"), int(q.get("p", "1") or "1"), host)
+                js = vod_page(q.get("category", "*"), page, host)
         elif (t, a) == ("vod", "create_link"):
-            host = self.headers.get("Host", f"localhost:{ARGS.port}")
+            host = safe_host(self.headers.get("Host"))
             js = {"cmd": f"http://{host}/stream/vod.mp4?token=faketoken", "id": "1",
                   "subtitles": [{"lang": "English", "file": f"http://{host}/subs/en.srt"},
                                 {"lang": "Hindi", "file": "/subs/hi.vtt"}]}   # one absolute, one host-relative
         elif (t, a) == ("itv", "get_ordered_list"):
-            page = int(q.get("p", "1") or "1")
+            page = safe_int(q.get("p", "1"))
             if flag("slow"):
                 time.sleep(2)
             if page >= 2 and flag("fail_pages"):
@@ -303,7 +324,9 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("port", nargs="?", type=int, default=8080)
-    ap.add_argument("--dir", default=os.path.dirname(os.path.abspath(__file__)))
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--dir", default=os.path.join(__import__("tempfile").gettempdir(), "cindercast-fake-portal"))
     ap.add_argument("--stream-file", default=None)
     ARGS = ap.parse_args()
-    ThreadingHTTPServer(("0.0.0.0", ARGS.port), H).serve_forever()
+    os.makedirs(ARGS.dir, mode=0o700, exist_ok=True)
+    ThreadingHTTPServer((ARGS.host, ARGS.port), H).serve_forever()

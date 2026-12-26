@@ -61,18 +61,72 @@ object ImdbRefreshPolicy {
 /** Downloads the file and stores the ratings of known titles. Blocking: call off the main thread. */
 class ImdbRatingsLoader(
     private val dao: TitleTagDao,
-    private val http: OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build(),
+    http: OkHttpClient = defaultClient(),
     private val url: String = ImdbRatings.URL,
+    private val requireHttps: Boolean = url.startsWith("https://", ignoreCase = true),
 ) {
+    private val client: OkHttpClient = if (requireHttps) {
+        http.newBuilder()
+            .followSslRedirects(false)
+            .addNetworkInterceptor { chain ->
+                if (!chain.request().url.isHttps) throw IOException("Non-HTTPS request blocked.")
+                chain.proceed(chain.request())
+            }
+            .build()
+    } else {
+        http
+    }
+
     fun load(): ImdbResult = try {
         val wanted = kotlinx.coroutines.runBlocking { dao.imdbIds() }.toHashSet()
         if (wanted.isEmpty()) ImdbResult.Failed("No titles have an IMDb id yet. Let the online tags finish first.")
-        else http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+        else client.newCall(Request.Builder().url(url).build()).execute().use { r ->
             if (!r.isSuccessful) return@use ImdbResult.Failed("IMDb answered HTTP ${r.code}")
             val stream = r.body?.byteStream() ?: return@use ImdbResult.Failed("Empty answer")
-            val ratings = BufferedReader(InputStreamReader(GZIPInputStream(stream), Charsets.UTF_8)).use { reader -> ImdbRatings.parse(reader.lineSequence(), wanted) }
+            val boundedRaw = BoundedInputStream(stream, MAX_COMPRESSED_BYTES)
+            val ratings = GZIPInputStream(boundedRaw).use { gz ->
+                val boundedPlain = BoundedInputStream(gz, MAX_DECOMPRESSED_BYTES)
+                BufferedReader(InputStreamReader(boundedPlain, Charsets.UTF_8)).use { reader ->
+                    ImdbRatings.parse(reader.lineSequence(), wanted)
+                }
+            }
             kotlinx.coroutines.runBlocking { dao.setImdbScores(ratings) }
             ImdbResult.Done(ratings.size)
         }
-    } catch (e: IOException) { ImdbResult.Failed("Network error (${e.javaClass.simpleName})") }
+    } catch (e: IOException) {
+        ImdbResult.Failed("Network error (${e.javaClass.simpleName})")
+    }
+
+    private class BoundedInputStream(
+        private val delegate: java.io.InputStream,
+        private val maxBytes: Long,
+    ) : java.io.InputStream() {
+        private var readSoFar = 0L
+        override fun read(): Int {
+            val b = delegate.read()
+            if (b >= 0 && ++readSoFar > maxBytes) throw IOException("Stream exceeds size limit")
+            return b
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = delegate.read(b, off, len)
+            if (n > 0) {
+                readSoFar += n
+                if (readSoFar > maxBytes) throw IOException("Stream exceeds size limit")
+            }
+            return n
+        }
+        override fun close() = delegate.close()
+    }
+
+    companion object {
+        private const val MAX_COMPRESSED_BYTES = 32L * 1024 * 1024
+        private const val MAX_DECOMPRESSED_BYTES = 256L * 1024 * 1024
+
+        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .followSslRedirects(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
 }

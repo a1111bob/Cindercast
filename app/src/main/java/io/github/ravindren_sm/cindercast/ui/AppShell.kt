@@ -232,6 +232,20 @@ private sealed interface ProfileOverlay {
     data class Manage(val returnFocusId: String? = null) : ProfileOverlay
 }
 
+private sealed interface SettingsModal {
+    data object None : SettingsModal
+    data object TagKey : SettingsModal
+    data object Weather : SettingsModal
+    data class Backup(val mode: BackupDialogMode, val returnToRollback: Boolean) : SettingsModal
+    data object Rollback : SettingsModal
+}
+
+private sealed interface UpdateInstallState {
+    data object Idle : UpdateInstallState
+    data class Downloading(val progress: String) : UpdateInstallState
+    data class Done(val message: String) : UpdateInstallState
+}
+
 private data class PinPrompt(val title: String, val choosing: Boolean, val onAuthorized: () -> Unit)
 
 private data class ProfileExtras(
@@ -321,11 +335,19 @@ fun AppShell(
         GuideLoader(session, guideStore = guideCacheStore, portalFp = portalFp)
     }
     LaunchedEffect(guideLoader) { withContext(Dispatchers.IO) { guideLoader.warmFromDisk() } }
-    // Game listings are kept in the app's private storage so Sports shows them at once after a restart.
-    val gamesFile = remember { java.io.File(appContextForFiles.filesDir, "sports-listings.json") }
-    val sportsState = remember(portalEpoch) {
-        SportsState(liveCatalog, guideLoader, saveGames = { text -> runCatching { gamesFile.writeText(text) } }).also { st ->
-            runCatching { if (gamesFile.exists()) GamesSearch.decode(gamesFile.readText()).let { (list, at) -> st.games.restore(list, at) } }
+    // Game listings are kept sealed in the app's private storage so Sports shows them at once after a restart.
+    val gamesFile = remember { java.io.File(appContextForFiles.filesDir, io.github.ravindren_sm.cindercast.data.SportsGuideJob.FILE_NAME) }
+    val sportsState = remember(portalEpoch, effectiveTagBox) {
+        SportsState(
+            liveCatalog,
+            guideLoader,
+            saveGames = { text -> io.github.ravindren_sm.cindercast.data.SportsGuideJob.writeListingsText(appContextForFiles.filesDir, text, effectiveTagBox) },
+        ).also { st ->
+            runCatching {
+                io.github.ravindren_sm.cindercast.data.SportsGuideJob.readListingsText(appContextForFiles.filesDir, effectiveTagBox)
+                    ?.let(GamesSearch::decode)
+                    ?.let { (list, at) -> st.games.restore(list, at) }
+            }
         }
     }
     val guideState = remember(portalEpoch) { GuideState() }
@@ -407,7 +429,7 @@ fun AppShell(
     var appearance by remember { mutableStateOf(appearanceStore.load()) }
     val weatherService = remember(appContext) { WeatherService(appContext) }
     var weather by remember { mutableStateOf(weatherService.cached(appearance.weatherLocation, appearance.weatherUnitFahrenheit)) }
-    var weatherDialogOpen by remember { mutableStateOf(false) }
+    var settingsModal by remember { mutableStateOf<SettingsModal>(SettingsModal.None) }
     val lastInteractionAt = remember { java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis()) }
     var ambientIdle by remember { mutableStateOf(false) }
     fun updateAppearance(next: AppearanceSettings) {
@@ -474,7 +496,13 @@ fun AppShell(
     val nextFinder = remember(portalEpoch, episodeBrowser) { NextEpisodeFinder(vodCatalog, episodeBrowser) }
     val connected = session.status.let { it is SessionStatus.Ready || it is SessionStatus.Degraded }
     // A portal already saved: hand it to the session (it connects while the app is in the foreground).
-    LaunchedEffect(Unit) { (loaded as? SettingsStore.Loaded.Found)?.let { session.configure(it.settings) } }
+    LaunchedEffect(Unit) {
+        (loaded as? SettingsStore.Loaded.Found)?.let {
+            runCatching { java.net.URI(it.settings.portalUrl).host }.getOrNull()?.let(io.github.ravindren_sm.cindercast.data.AppDiagnostics::registerSensitiveHost)
+            io.github.ravindren_sm.cindercast.data.AppDiagnostics.registerSensitiveMac(it.settings.mac)
+            session.configure(it.settings)
+        }
+    }
 
     val appVersion = remember { runCatching { appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName }.getOrNull().orEmpty().ifEmpty { "0.1.3" } }
     val effectiveUpdateChecker = remember(updateChecker, appVersion) {
@@ -482,13 +510,12 @@ fun AppShell(
     }
     val rollbackStorage = remember { RollbackStorage(appContext) }
     var lastKnownGoodVersion by remember(effectiveUpdateChecker) { mutableStateOf(effectiveUpdateChecker.lastKnownGoodVersion()) }
-    var rollbackDialogOpen by remember { mutableStateOf(false) }
     var rollbackBackupCompleted by remember { mutableStateOf(false) }
-    var returnToRollbackAfterBackup by remember { mutableStateOf(false) }
+    var backgroundSportsGuide by remember {
+        mutableStateOf(io.github.ravindren_sm.cindercast.data.SportsGuideJob.isEnabled(appContext))
+    }
     var updateStatus by remember { mutableStateOf<UpdateStatus>(UpdateStatus.Idle) }
-    var updateDownloading by remember { mutableStateOf(false) }
-    var updateDownloadProgress by remember { mutableStateOf<String?>(null) }
-    var updateInstallMessage by remember { mutableStateOf<String?>(null) }
+    var updateInstallState by remember { mutableStateOf<UpdateInstallState>(UpdateInstallState.Idle) }
     LaunchedEffect(skipInitialUpdateCheck, effectiveUpdateChecker) {
         withContext(Dispatchers.IO) { effectiveUpdateChecker.recordCurrentVersion() }
         lastKnownGoodVersion = effectiveUpdateChecker.lastKnownGoodVersion()
@@ -521,8 +548,6 @@ fun AppShell(
     LaunchedEffect(Unit) { tagKey = withContext(Dispatchers.IO) { tagKeyStore.load() } }
     val tagEnricher = remember(effectiveDb) { io.github.ravindren_sm.cindercast.data.TagEnricher(effectiveDb.titleTags()) }
     var tagTick by remember { mutableIntStateOf(0) }
-    var tagKeyDialog by remember { mutableStateOf(false) }
-    var backupDialogMode by remember { mutableStateOf<BackupDialogMode?>(null) }
     val tagger = remember(tagKey, effectiveDb) {
         val client = tagKey?.let { TmdbClient(it) }
         val tags = effectiveDb.titleTags()
@@ -1077,7 +1102,7 @@ fun AppShell(
     }
 
     // Gentle Ambient Idle Weather View after inactivity on Home.
-    val anyOverlayOpen = pickerOpen || exitConfirmOpen || tagKeyDialog || weatherDialogOpen || rollbackDialogOpen || backupDialogMode != null || profileOverlay != ProfileOverlay.Closed
+    val anyOverlayOpen = pickerOpen || exitConfirmOpen || settingsModal !is SettingsModal.None || profileOverlay != ProfileOverlay.Closed
     LaunchedEffect(stack.current.route, appearance.idleTimeout, anyOverlayOpen) {
         val timeout = appearance.idleTimeout.millis
         if (timeout <= 0L || stack.current.route != Route.HOME || anyOverlayOpen) {
@@ -1657,6 +1682,14 @@ fun AppShell(
                     onRemoveChannelGroup = { feeds -> favorites.removeChannelGroup(feeds) },
                 )
             } } else if (stack.current.route == Route.SETTINGS) { ScreenPart {
+                fun requireAdultOrPin(reason: String, action: () -> Unit) {
+                    if (isKids) {
+                        if (pinIsSet) withPin(reason, action)
+                        // Kids profile with no household PIN set cannot access sensitive credential/backup/portal actions.
+                    } else {
+                        withPin(reason, action)
+                    }
+                }
                 AppShellSettingsRoute(
                     memory = memory,
                     sessionStatus = session.status,
@@ -1667,10 +1700,10 @@ fun AppShell(
                     updateStatus = updateStatus,
                     onCheckUpdates = {
                         updateStatus = UpdateStatus.Checking
-                        updateInstallMessage = null
+                        updateInstallState = UpdateInstallState.Idle
                         shellScope.launch { updateStatus = withContext(Dispatchers.IO) { effectiveUpdateChecker.check(force = true) } }
                     },
-                    onChangePortal = { stack = NavStack.start(Route.SETUP) },
+                    onChangePortal = { requireAdultOrPin("Enter the PIN to change portal settings") { stack = NavStack.start(Route.SETUP) } },
                     onBuildIndex = { indexer.enable(); indexTick++ },
                     onPauseIndex = { indexer.pause(); tileScopeForSearch.launch(Dispatchers.IO) { delay(300); indexer.refreshStatus() } },
                     onClearIndex = { tileScopeForSearch.launch(Dispatchers.IO) { indexer.clear() } },
@@ -1692,16 +1725,18 @@ fun AppShell(
                     onSwitchProfile = { profileOverlay = ProfileOverlay.Pick(required = false, returnFocusId = memory.focusedId) },
                     onManageProfiles = { val returnId = memory.focusedId; withPin("Enter the PIN to manage profiles") { profileOverlay = ProfileOverlay.Manage(returnFocusId = returnId) } },
                     tagStatus = tagger.status,
-                    onSetTagKey = { tagKeyDialog = true },
+                    onSetTagKey = { requireAdultOrPin("Enter the PIN to change the TMDB key") { settingsModal = SettingsModal.TagKey } },
                     onToggleTagging = {
                         val next = !tagPrefs.getBoolean("tagging_on", false)
                         tagPrefs.edit().putBoolean("tagging_on", next).putBoolean("tagging_auto_follow", next).apply()
                         tagTick++
                     },
                     onClearTags = {
-                        shellScope.launch(Dispatchers.IO) {
-                            tagPrefs.edit().putBoolean("tagging_on", false).putBoolean("tagging_auto_follow", false).remove("imdb_refreshed_at").apply()
-                            tagKeyStore.clear(); effectiveDb.titleTags().clear(); tagKey = null; tagTick++
+                        requireAdultOrPin("Enter the PIN to remove the TMDB key and tags") {
+                            shellScope.launch(Dispatchers.IO) {
+                                tagPrefs.edit().putBoolean("tagging_on", false).putBoolean("tagging_auto_follow", false).remove("imdb_refreshed_at").apply()
+                                tagKeyStore.clear(); effectiveDb.titleTags().clear(); tagKey = null; tagTick++
+                            }
                         }
                     },
                     imdbCounts = imdbCounts,
@@ -1733,14 +1768,20 @@ fun AppShell(
                             hiddenCategories = withContext(Dispatchers.IO) { repo.hiddenCategories(profileId) }
                         }
                     },
-                    onExportBackup = { backupDialogMode = BackupDialogMode.EXPORT },
-                    onRestoreBackup = { backupDialogMode = BackupDialogMode.RESTORE },
+                    onExportBackup = {
+                        requireAdultOrPin("Enter the PIN to export a backup") {
+                            settingsModal = SettingsModal.Backup(BackupDialogMode.EXPORT, returnToRollback = false)
+                        }
+                    },
+                    onRestoreBackup = {
+                        requireAdultOrPin("Enter the PIN to restore a backup") {
+                            settingsModal = SettingsModal.Backup(BackupDialogMode.RESTORE, returnToRollback = false)
+                        }
+                    },
                     onInstallUpdate = if ((updateStatus as? UpdateStatus.Available)?.apkUrl != null) ({
                         val avail = updateStatus as? UpdateStatus.Available
-                        if (avail?.apkUrl != null && !updateDownloading) {
-                            updateDownloading = true
-                            updateDownloadProgress = "Starting download…"
-                            updateInstallMessage = null
+                        if (avail?.apkUrl != null && updateInstallState !is UpdateInstallState.Downloading) {
+                            updateInstallState = UpdateInstallState.Downloading("Starting download…")
                             shellScope.launch {
                                 val destDir = java.io.File(appContext.cacheDir, "updates")
                                 withContext(Dispatchers.IO) {
@@ -1755,31 +1796,43 @@ fun AppShell(
                                         if (pct != lastPct && (pct < 0 || pct % 10L == 0L || pct == 100L)) {
                                             lastPct = pct
                                             val msg = if (pct >= 0L) "Downloading update ($pct%)…" else "Downloading update…"
-                                            shellScope.launch(Dispatchers.Main) { updateDownloadProgress = msg }
+                                            shellScope.launch(Dispatchers.Main) {
+                                                if (updateInstallState is UpdateInstallState.Downloading) {
+                                                    updateInstallState = UpdateInstallState.Downloading(msg)
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                                updateDownloading = false
-                                updateDownloadProgress = null
-                                when (dl) {
-                                    is DownloadResult.Failed -> updateInstallMessage = dl.message
-                                    is DownloadResult.Ready -> {
-                                        updateInstallMessage = when (val res = onInstallApk(appContext, dl.file)) {
+                                updateInstallState = UpdateInstallState.Done(
+                                    when (dl) {
+                                        is DownloadResult.Failed -> dl.message
+                                        is DownloadResult.Ready -> when (val res = onInstallApk(appContext, dl.file)) {
                                             is InstallLaunchResult.LaunchedInstaller -> "Opening package installer…"
                                             is InstallLaunchResult.RequestedUnknownSources ->
                                                 "Allow installing apps from Cindercast, then press Install update again."
                                             is InstallLaunchResult.Failed -> res.message
                                         }
-                                    }
-                                }
+                                    },
+                                )
                             }
                         }
                     }) else null,
-                    updateDownloading = updateDownloading,
-                    updateDownloadProgress = updateDownloadProgress,
-                    updateInstallMessage = updateInstallMessage,
+                    updateDownloading = updateInstallState is UpdateInstallState.Downloading,
+                    updateDownloadProgress = (updateInstallState as? UpdateInstallState.Downloading)?.progress,
+                    updateInstallMessage = (updateInstallState as? UpdateInstallState.Done)?.message,
                     lastKnownGoodVersion = lastKnownGoodVersion,
-                    onOpenRollback = { rollbackDialogOpen = true },
+                    onOpenRollback = {
+                        requireAdultOrPin("Enter the PIN to revert Cindercast") {
+                            settingsModal = SettingsModal.Rollback
+                        }
+                    },
+                    backgroundSportsGuide = backgroundSportsGuide,
+                    onToggleBackgroundSportsGuide = {
+                        val next = !backgroundSportsGuide
+                        backgroundSportsGuide = next
+                        io.github.ravindren_sm.cindercast.data.SportsGuideJob.setEnabled(appContext, next)
+                    },
                     appearance = appearance,
                     onSelectStylePreset = { preset -> updateAppearance(appearance.withPreset(preset)) },
                     onSelectNavLayout = { layout -> updateAppearance(appearance.copy(navLayout = layout)) },
@@ -1788,7 +1841,7 @@ fun AppShell(
                     onSelectFontPreset = { font -> updateAppearance(appearance.copy(font = font)) },
                     onSelectTextScale = { scale -> updateAppearance(appearance.copy(textScale = scale)) },
                     onSelectClockWeatherPlacement = { placement -> updateAppearance(appearance.copy(clockWeatherPlacement = placement)) },
-                    onEditWeatherLocation = { weatherDialogOpen = true },
+                    onEditWeatherLocation = { settingsModal = SettingsModal.Weather },
                     onToggleWeatherUnit = { updateAppearance(appearance.copy(weatherUnitFahrenheit = !appearance.weatherUnitFahrenheit)) },
                     onSelectIdleTimeout = { timeout -> updateAppearance(appearance.copy(idleTimeout = timeout)) },
                     onTogglePosterMoodWash = { updateAppearance(appearance.copy(posterMoodWash = !appearance.posterMoodWash)) },
@@ -2036,19 +2089,19 @@ fun AppShell(
             ?: continueTiles?.firstOrNull()?.let { "Continue: ${PortalText.decodeEntities(it.title)}" }
         AmbientIdleOverlay(weather = weather, liveHint = liveHint)
     }
-    if (weatherDialogOpen) {
+    if (settingsModal is SettingsModal.Weather) {
         TextEntryDialog(
             title = "Weather location",
             label = "City or ZIP",
             memory = memory,
             note = "Enter a city name or postal code (for example Los Angeles or 90210). Weather comes from Open-Meteo with no API key required. Leave blank to clear.",
             onSave = { query ->
-                weatherDialogOpen = false
+                settingsModal = SettingsModal.None
                 val trimmed = query.trim()
                 updateAppearance(appearance.copy(weatherLocation = trimmed))
                 if (trimmed.isEmpty()) weather = null
             },
-            onCancel = { weatherDialogOpen = false },
+            onCancel = { settingsModal = SettingsModal.None },
         )
     }
     if (pickerOpen) {
@@ -2076,21 +2129,21 @@ fun AppShell(
             onClose = { exitConfirmOpen = false },
         )
     }
-        if (tagKeyDialog) {
+        if (settingsModal is SettingsModal.TagKey) {
             TextEntryDialog(
                 title = "Online tag service key", label = "Key", memory = memory,
                 note = "Paste your free key from themoviedb.org (Settings, API). The app then sends only title names and years to that site, one title at a time, and keeps what comes back on this device. The key is stored sealed and never shown again.",
                 companionMode = CompanionMode.TMDB,
                 companionPort = companionPort,
                 onCompanionServerChange = onCompanionServerChange,
-                onCompanionSubmitted = { k -> tagKeyDialog = false; shellScope.launch(Dispatchers.IO) { tagKeyStore.save(k); tagKey = k; tagTick++ } },
-                onSave = { k -> tagKeyDialog = false; shellScope.launch(Dispatchers.IO) { tagKeyStore.save(k); tagKey = k; tagTick++ } },
-                onCancel = { tagKeyDialog = false },
+                onCompanionSubmitted = { k -> settingsModal = SettingsModal.None; shellScope.launch(Dispatchers.IO) { tagKeyStore.save(k); tagKey = k; tagTick++ } },
+                onSave = { k -> settingsModal = SettingsModal.None; shellScope.launch(Dispatchers.IO) { tagKeyStore.save(k); tagKey = k; tagTick++ } },
+                onCancel = { settingsModal = SettingsModal.None },
             )
         }
-        backupDialogMode?.let { mode ->
+        (settingsModal as? SettingsModal.Backup)?.let { backupModal ->
             AppShellBackupOverlay(
-                mode = mode,
+                mode = backupModal.mode,
                 memory = memory,
                 storage = effectiveBackupStorage,
                 repo = repo,
@@ -2142,15 +2195,12 @@ fun AppShell(
                 },
                 onExportSuccess = { rollbackBackupCompleted = true },
                 onClose = {
-                    backupDialogMode = null
-                    if (returnToRollbackAfterBackup) {
-                        returnToRollbackAfterBackup = false
-                        rollbackDialogOpen = true
-                    }
+                    val goBackToRollback = (settingsModal as? SettingsModal.Backup)?.returnToRollback == true
+                    settingsModal = if (goBackToRollback) SettingsModal.Rollback else SettingsModal.None
                 },
             )
         }
-        if (rollbackDialogOpen) {
+        if (settingsModal is SettingsModal.Rollback) {
             RollbackDialog(
                 currentVersion = appVersion,
                 lastKnownGoodVersion = lastKnownGoodVersion,
@@ -2160,12 +2210,10 @@ fun AppShell(
                 rollbackStorage = rollbackStorage,
                 cacheDir = appContext.cacheDir,
                 onOpenBackup = {
-                    rollbackDialogOpen = false
-                    returnToRollbackAfterBackup = true
-                    backupDialogMode = BackupDialogMode.EXPORT
+                    settingsModal = SettingsModal.Backup(BackupDialogMode.EXPORT, returnToRollback = true)
                 },
                 onUninstall = { ApkInstaller.launchUninstall(appContext) },
-                onClose = { rollbackDialogOpen = false },
+                onClose = { settingsModal = SettingsModal.None },
             )
         }
         when (val overlay = profileOverlay) {
@@ -2208,7 +2256,7 @@ fun AppShell(
                 onDone = { pinPrompt = null; prompt.onAuthorized() }, onCancel = { pinPrompt = null },
             )
         }
-        if (!isKids && dueReminder != null && backupDialogMode == null && !rollbackDialogOpen && !tagKeyDialog && pinPrompt == null && profileOverlay is ProfileOverlay.Closed) {
+        if (!isKids && dueReminder != null && settingsModal is SettingsModal.None && pinPrompt == null && profileOverlay is ProfileOverlay.Closed) {
             ReminderToastOverlay(
                 reminder = dueReminder,
                 memory = memory,
@@ -2735,6 +2783,8 @@ private fun AppShellSettingsRoute(
     updateInstallMessage: String?,
     lastKnownGoodVersion: String?,
     onOpenRollback: () -> Unit,
+    backgroundSportsGuide: Boolean,
+    onToggleBackgroundSportsGuide: () -> Unit,
     appearance: AppearanceSettings,
     onSelectStylePreset: (io.github.ravindren_sm.cindercast.data.StylePreset) -> Unit,
     onSelectNavLayout: (NavLayout) -> Unit,
@@ -2809,6 +2859,8 @@ private fun AppShellSettingsRoute(
             updateInstallMessage = updateInstallMessage,
             lastKnownGoodVersion = lastKnownGoodVersion,
             onOpenRollback = onOpenRollback,
+            backgroundSportsGuide = backgroundSportsGuide,
+            onToggleBackgroundSportsGuide = onToggleBackgroundSportsGuide,
             appearance = appearance,
             onSelectStylePreset = onSelectStylePreset,
             onSelectNavLayout = onSelectNavLayout,
@@ -2884,8 +2936,13 @@ private fun GamesSearchEffect(
             // (a run once lost its pass that way: the viewer started a game inside that minute).
             if (genres().isEmpty() || !activityGate.isQuiet()) { delay(2_000); continue }
             val games = sportsState.games
-            // A pass the background job finished while the app was away.
-            runCatching { if (gamesFile.exists()) GamesSearch.decode(gamesFile.readText()).let { (list, at) -> games.restoreIfNewer(list, at) } }
+            // A pass the background job finished while the app was away (sealed when Keystore box is available).
+            val box = runCatching { io.github.ravindren_sm.cindercast.data.AndroidKeystoreKey.box() }.getOrNull()
+            runCatching {
+                io.github.ravindren_sm.cindercast.data.SportsGuideJob.readListingsText(gamesFile.parentFile ?: gamesFile, box)
+                    ?.let(GamesSearch::decode)
+                    ?.let { (list, at) -> games.restoreIfNewer(list, at) }
+            }
             if ((games.running || games.due()) && genres().isNotEmpty()) withContext(Dispatchers.IO) { games.refresh(genres()) }
             delay(60_000)
         }

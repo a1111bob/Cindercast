@@ -8,7 +8,7 @@ import android.content.Intent
 class SportsGuideBoot : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            runCatching { SportsGuideJob.schedule(context.applicationContext) }
+            runCatching { SportsGuideJob.syncSchedule(context.applicationContext) }
         }
     }
 }

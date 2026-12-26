@@ -90,7 +90,7 @@ For testing on an Android TV emulator against a local portal (such as `scripts/f
 ## Privacy & Security
 
 - **Zero telemetry**: Cindercast does not collect analytics, crash reports, or usage data.
-- **Encrypted credentials**: Portal URLs, MAC addresses, and tokens are stored encrypted at rest using AES-256-GCM backed by the Android Keystore.
+- **Encrypted credentials & local data**: Portal settings, optional device IDs, TMDB API key, and cached channel/category/guide/sports files are sealed with AES-256-GCM backed by the Android Keystore. Cloud backup and device-to-device transfers are disabled. Portable backups in `Downloads/Cindercast/` use PBKDF2-HMAC-SHA256 (600k iterations) + AES-256-GCM and survive uninstall until deleted.
 - **Screen protection**: `FLAG_SECURE` is enabled on sensitive screens.
 
 Read more in [docs/PRIVACY.md](docs/PRIVACY.md).

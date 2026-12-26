@@ -350,7 +350,7 @@ class StalkerClient(
 
     fun handshake(): StalkerResult = call(StalkerRequests.handshake(ctx())) { js ->
         val t = (js as? JsonObject)?.str("token")
-        token = t?.takeIf { it.isNotEmpty() }
+        token = t?.takeIf { isValidToken(it) }
         // Presence only: no length, hash, or any other property of the token is reported.
         // not_valid is a 0/1 portal flag (not identifying), shown to help diagnose get_profile.
         val notValid = (js as? JsonObject)?.get("not_valid")?.let { "not_valid: ${shortValue(it)}" }
@@ -532,7 +532,16 @@ class StalkerClient(
         val channels = ArrayList<LiveChannel>()
         var whole = false
         val outcome = probe.sendStreaming(StalkerRequests.allChannels(ctx())) { body ->
-            whole = JsonObjectStream.read(body) { text -> LiveCatalogParser.channelFrom(text)?.let(channels::add) }
+            whole = JsonObjectStream.read(
+                input = body,
+                maxEntryBytes = JsonObjectStream.DEFAULT_MAX_ENTRY_BYTES,
+                maxTotalBytes = JsonObjectStream.DEFAULT_MAX_TOTAL_BYTES,
+                maxObjects = MAX_CHANNELS,
+            ) { text ->
+                if (channels.size < MAX_CHANNELS) {
+                    LiveCatalogParser.channelFrom(text)?.let(channels::add)
+                }
+            }
         }
         val response = outcome as? ProbeOutcome.Response
         val usable = channels.isNotEmpty() && (response == null || response.status == 200)
@@ -704,6 +713,11 @@ class StalkerClient(
     companion object {
         /** The all-channels guide probe can be long; the usual cap would cut it off. */
         const val GUIDE_MAX_BYTES = 8_000_000
+        private const val MAX_CHANNELS = 50_000
+        private const val MAX_TOKEN_LENGTH = 2048
+
+        private fun isValidToken(raw: String): Boolean =
+            raw.isNotEmpty() && raw.length <= MAX_TOKEN_LENGTH && raw.all { ch -> ch.code in 0x21..0x7E }
 
         private val JSON = Json { ignoreUnknownKeys = true; isLenient = true }
         private val STREAM_URL_REGEX = Regex("(?i)\\b(https?|rtmp|rtsp|udp|rtp)://\\S+")

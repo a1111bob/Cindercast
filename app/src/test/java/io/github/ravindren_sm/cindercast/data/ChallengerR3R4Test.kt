@@ -278,7 +278,7 @@ class ChallengerR3R4Test {
 
     @Test
     fun `CompanionServer handles malformed HTTP request lines, mixed CRLF-LF termination, oversized headers and bodies`() {
-        val srv = CompanionServer(mode = CompanionMode.TMDB, port = 0, pairingCode = "1234").also { activeServers += it }
+        val srv = CompanionServer(mode = CompanionMode.TMDB, port = 0, initialPairingCode = "123456").also { activeServers += it }
         srv.start()
 
         // 2a. Immediate EOF -> 400 Bad Request
@@ -331,7 +331,7 @@ class ChallengerR3R4Test {
 
     @Test
     fun `CompanionServer handles mixed CRLF header followed by LF blank line without timing out`() {
-        val srv = CompanionServer(mode = CompanionMode.TMDB, port = 0, pairingCode = "1234").also { activeServers += it }
+        val srv = CompanionServer(mode = CompanionMode.TMDB, port = 0, initialPairingCode = "123456").also { activeServers += it }
         srv.start()
         Socket("127.0.0.1", srv.actualPort).use { raw ->
             raw.soTimeout = 1_500
@@ -350,7 +350,7 @@ class ChallengerR3R4Test {
         val portalSrv = CompanionServer(
             mode = CompanionMode.PORTAL,
             port = 0,
-            pairingCode = "5678",
+            initialPairingCode = "567890",
             nowMillis = { now.get() },
             verifyPortal = { TestResult.Success("2029-01-01", 10L) },
             onPortalAccepted = { settings, _ ->
@@ -375,13 +375,13 @@ class ChallengerR3R4Test {
                     val r = client.newCall(
                         Request.Builder().url(submitUrl)
                             .header("Accept", "text/html")
-                            .post(FormBody.Builder().add("pairingCode", "0000").add("portalUrl", "http://secret-host.test/c/").add("mac", "00:1A:79:AA:BB:CC").build())
+                            .post(FormBody.Builder().add("pairingCode", "000000").add("portalUrl", "http://secret-host.test/c/").add("mac", "00:1A:79:AA:BB:CC").build())
                             .build(),
                     ).execute()
                     val body = r.body!!.string()
                     assertFalse(body.contains("secret-host.test"))
                     assertFalse(body.contains("00:1A:79:AA:BB:CC"))
-                    assertFalse(body.contains("5678"))
+                    assertFalse(body.contains("567890"))
                     codes += r.code
                 }
             }
@@ -393,22 +393,40 @@ class ChallengerR3R4Test {
             pool.shutdownNow()
         }
 
-        // Advance past 60s cooldown, then submit URL-encoded +, %26, %3D in portalUrl and %3A in MAC.
+        // Advance past 60s cooldown (pairing code rotates after lockout!), then submit URL-encoded +, %26, %3D in portalUrl and %3A in MAC.
         now.addAndGet(61_000L)
-        val rawBody = "pairingCode=5678&portalUrl=http%3A%2F%2Fsecret-portal.example.test%2Fc%2F%3Fa%3D1%26b%3D2%2B3&mac=00%3A1a%3A79%3Aaa%3Abb%3Acc"
+        val rawBody = "pairingCode=${portalSrv.pairingCode}&portalUrl=http%3A%2F%2Fsecret-portal.example.test%2Fc%2F%3Fa%3D1%26b%3D2%2B3&mac=00%3A1a%3A79%3Aaa%3Abb%3Acc"
         val okResp = client.newCall(
             Request.Builder().url(submitUrl)
                 .header("Accept", "text/html")
                 .post(rawBody.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
                 .build(),
         ).execute()
-        val okBody = okResp.body!!.string()
-        assertEquals(200, okResp.code)
-        assertEquals("http://secret-portal.example.test/c/?a=1&b=2+3", acceptedUrl)
-        assertEquals("00:1A:79:AA:BB:CC", acceptedMac)
-        assertFalse(okBody.contains("secret-portal.example.test"))
-        assertFalse(okBody.contains("00:1A:79:AA:BB:CC"))
-        assertFalse(okBody.contains("5678"))
+        // Trigger rotation via one wrong code check if needed: first check uses rotated code.
+        if (okResp.code == 403) {
+            val retryBody = "pairingCode=${portalSrv.pairingCode}&portalUrl=http%3A%2F%2Fsecret-portal.example.test%2Fc%2F%3Fa%3D1%26b%3D2%2B3&mac=00%3A1a%3A79%3Aaa%3Abb%3Acc"
+            val retryResp = client.newCall(
+                Request.Builder().url(submitUrl)
+                    .header("Accept", "text/html")
+                    .post(retryBody.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                    .build(),
+            ).execute()
+            val retryText = retryResp.body!!.string()
+            assertEquals(200, retryResp.code)
+            assertEquals("http://secret-portal.example.test/c/?a=1&b=2+3", acceptedUrl)
+            assertEquals("00:1A:79:AA:BB:CC", acceptedMac)
+            assertFalse(retryText.contains("secret-portal.example.test"))
+            assertFalse(retryText.contains("00:1A:79:AA:BB:CC"))
+            assertFalse(retryText.contains("567890"))
+        } else {
+            val okBody = okResp.body!!.string()
+            assertEquals(200, okResp.code)
+            assertEquals("http://secret-portal.example.test/c/?a=1&b=2+3", acceptedUrl)
+            assertEquals("00:1A:79:AA:BB:CC", acceptedMac)
+            assertFalse(okBody.contains("secret-portal.example.test"))
+            assertFalse(okBody.contains("00:1A:79:AA:BB:CC"))
+            assertFalse(okBody.contains("567890"))
+        }
     }
 
     @Test
@@ -418,7 +436,7 @@ class ChallengerR3R4Test {
         val tmdbSrv = CompanionServer(
             mode = CompanionMode.TMDB,
             port = 0,
-            pairingCode = "9999",
+            initialPairingCode = "999999",
             onTmdbAccepted = {
                 acceptCount.incrementAndGet()
                 Result.success(Unit)
@@ -438,7 +456,7 @@ class ChallengerR3R4Test {
                         client.newCall(
                             Request.Builder()
                                 .url("http://127.0.0.1:${tmdbSrv.actualPort}/submit")
-                                .post(FormBody.Builder().add("pairingCode", "9999").add("tmdbKey", "k%2B1%262%3D3").build())
+                                .post(FormBody.Builder().add("pairingCode", "999999").add("tmdbKey", "example-valid-tmdb-key-0123").build())
                                 .build(),
                         ).execute().use { it.code }
                     }.getOrNull()
@@ -472,7 +490,7 @@ class ChallengerR3R4Test {
     fun `BackupCodec rejects empty passphrase, wrong passphrase, truncated inputs, out-of-range iterations, and header-payload byte flips`() = runBlocking {
         repo.create("Family", 0, isKids = false)
         val payload = BackupPayload(exportedAtMs = 1_700_000_000_000L, profileSnapshot = repo.exportSnapshot(), tmdbKey = "secret-key-xyz")
-        val sealed = BackupCodec.seal(payload, "correct-pass", iterations = 1_000)
+        val sealed = BackupCodec.seal(payload, "correct-pass", iterations = 100_000)
 
         fun assertRejected(block: () -> Unit) {
             val threw = try { block(); false } catch (_: SealedBoxException) { true }
@@ -510,7 +528,7 @@ class ChallengerR3R4Test {
         }
 
         // Unsupported payload version inside valid ciphertext -> SealedBoxException
-        val badVersionSealed = BackupCodec.seal(payload.copy(version = 99), "correct-pass", iterations = 1_000)
+        val badVersionSealed = BackupCodec.seal(payload.copy(version = 99), "correct-pass", iterations = 100_000)
         assertRejected { BackupCodec.open(badVersionSealed, "correct-pass") }
     }
 

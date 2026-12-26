@@ -105,7 +105,7 @@ class PortalCompatibilityTest {
         val server = CompanionServer(
             mode = CompanionMode.PORTAL,
             port = 0,
-            pairingCode = "1234",
+            initialPairingCode = "123456",
             verifyPortal = { s -> verified = s; TestResult.Success("2028-01-01", 10L) },
             onPortalAccepted = { s, _ -> accepted = s; Result.success(Unit) },
         )
@@ -117,7 +117,7 @@ class PortalCompatibilityTest {
                 assertTrue(name in html, "Expected $name in companion form HTML")
             }
             val body = mapOf(
-                "pairingCode" to "1234",
+                "pairingCode" to "123456",
                 "portalUrl" to "http://portal.example.test/stalker_portal/c/",
                 "mac" to mac,
                 "serial" to "SN123",

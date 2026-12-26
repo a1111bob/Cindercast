@@ -109,12 +109,24 @@ object PosterLoader {
         }
     }
 
+    private const val MAX_DECODED_PIXELS = 2048L * 2048L
+
     internal fun decode(bytes: ByteArray, targetWidthPx: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0) return null
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        val target = targetWidthPx.coerceAtLeast(1)
+        val maxSide = maxOf(target * 2, 1024)
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= targetWidthPx) sample *= 2
+        while ((w / (sample * 2) >= target) ||
+            ((w.toLong() / sample) * (h.toLong() / sample) > MAX_DECODED_PIXELS) ||
+            (h / sample > maxSide * 2)
+        ) {
+            if (sample >= 64) return null
+            sample *= 2
+        }
         val opts = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }

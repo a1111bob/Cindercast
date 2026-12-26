@@ -6,6 +6,7 @@ set -euo pipefail
 PKG="io.github.ravindren_sm.openstream"
 FILE="${FIRETV_IPTV_SECRETS:-$HOME/.config/firetv-iptv/secrets.env}"
 ADB="${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}"
+[ -f "$FILE" ] || [ -n "${ADB_SERIAL:-}" ] || { echo "pull-log: secrets file not found and no ADB_SERIAL"; exit 78; }
 SERIAL="${ADB_SERIAL:-$(python3 -I - "$FILE" <<'PY'
 import shlex, sys
 vals = {}

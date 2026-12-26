@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Manifest for the Phase 1 hello app.
      Leanback launcher intent makes the app appear on the Fire TV home row.
-     Phase 3 debug player: INTERNET only. Cleartext HTTP is allowed in debug builds only
-     (src/debug network security config); the provider has no HTTPS. -->
+     Release builds allow cleartext for user-configured plain-HTTP portals while pinning fixed third-party API hosts to HTTPS
+     (see src/release/res/xml/network_security_config.xml). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Network access for the portal API and the player. -->
@@ -23,6 +23,8 @@
 
     <application
         android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="@string/app_name"
         android:banner="@drawable/banner"
         android:icon="@drawable/ic_launcher"

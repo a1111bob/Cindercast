@@ -253,8 +253,8 @@ fun BackupDialog(
                             enabled = !busy,
                             onSelect = {
                                 when {
-                                    exportPass.isEmpty() -> {
-                                        errorMessage = "Enter a passphrase."
+                                    exportPass.length < io.github.ravindren_sm.cindercast.data.BackupCodec.MIN_PASSPHRASE_LENGTH -> {
+                                        errorMessage = "Use at least ${io.github.ravindren_sm.cindercast.data.BackupCodec.MIN_PASSPHRASE_LENGTH} characters."
                                     }
                                     exportPass != exportConfirm -> {
                                         errorMessage = "Passphrases do not match."

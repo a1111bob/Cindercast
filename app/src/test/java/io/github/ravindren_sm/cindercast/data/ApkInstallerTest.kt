@@ -82,7 +82,7 @@ class ApkInstallerTest {
         Shadows.shadowOf(app.packageManager).setCanRequestPackageInstalls(false)
         assertFalse(ApkInstaller.canInstallPackages(app))
 
-        val result = ApkInstaller.launchInstall(app, apkFile)
+        val result = ApkInstaller.launchInstall(app, apkFile, verifier = { _, _, _ -> null })
 
         assertEquals(InstallLaunchResult.RequestedUnknownSources, result)
         val started = Shadows.shadowOf(app).nextStartedActivity
@@ -96,7 +96,7 @@ class ApkInstallerTest {
         Shadows.shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
         assertTrue(ApkInstaller.canInstallPackages(app))
 
-        val result = ApkInstaller.launchInstall(app, apkFile)
+        val result = ApkInstaller.launchInstall(app, apkFile, verifier = { _, _, _ -> null })
 
         assertEquals(InstallLaunchResult.LaunchedInstaller, result)
         val started = Shadows.shadowOf(app).nextStartedActivity
@@ -116,7 +116,7 @@ class ApkInstallerTest {
         }
 
         Shadows.shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
-        val installerMissing = ApkInstaller.launchInstall(throwingContext, apkFile)
+        val installerMissing = ApkInstaller.launchInstall(throwingContext, apkFile, verifier = { _, _, _ -> null })
         assertEquals(
             InstallLaunchResult.Failed("This device cannot open the package installer."),
             installerMissing,
@@ -156,6 +156,20 @@ class ApkInstallerTest {
         assertEquals(
             InstallLaunchResult.Failed("Open Fire TV Settings > Applications to uninstall Cindercast."),
             missing,
+        )
+    }
+
+    @Test
+    fun `launchInstall rejects APK when signature or package verifier fails`() {
+        Shadows.shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
+        val res = ApkInstaller.launchInstall(
+            app,
+            apkFile,
+            verifier = { _, _, _ -> "Update signing certificate does not match the installed app." },
+        )
+        assertEquals(
+            InstallLaunchResult.Failed("Update signing certificate does not match the installed app."),
+            res,
         )
     }
 }

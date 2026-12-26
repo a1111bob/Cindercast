@@ -50,9 +50,10 @@ OPPOSITE = {"up": "down", "down": "up", "left": "right", "right": "left"}
 
 _REDACTIONS = [
     (re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I), "<URL>"),
-    (re.compile(r"\b[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}\b", re.I), "<MAC>"),
+    (re.compile(r"\b(?:[0-9a-f]{2}(?:[:-]|%3a)){5}[0-9a-f]{2}\b", re.I), "<MAC>"),
     (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "<IP>"),
-    (re.compile(r"\b(?:[a-z0-9-]+\.)+(?:com|net|org|tv|io|me|cc|xyz|info|biz|co|uk|ru|de|nl|fr|eu|us|in|online|site|live|pro|top|club)(?::\d+)?(?:/\S*)?", re.I), "<HOST>"),
+    (re.compile(r"(?<![A-Za-z0-9:])(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}(?![A-Za-z0-9:])|::1\b", re.I), "<IP>"),
+    (re.compile(r"\b(?:[a-z0-9-]+\.)+(?:[a-z]{2,12})(?::\d+)?(?:/\S*)?", re.I), "<HOST>"),
     (re.compile(r"\b[A-Za-z0-9_-]{24,}\b"), "<TOKEN>"),
 ]
 
@@ -113,10 +114,10 @@ def press(name, settle):
 
 def dump():
     """Every node on screen: label (own and descendant text), ids, flags and bounds. Text is redacted."""
-    remote = "/sdcard/ftv-dump.xml"
+    remote = "/data/local/tmp/ftv-dump.xml"
     xml = None
     for _ in range(4):
-        out = adb("shell", "uiautomator", "dump", remote, check=False)
+        out = adb("shell", "sh", "-c", f"umask 077 && uiautomator dump {remote}", check=False)
         if "dumped" in out.lower():
             xml = adb("exec-out", "cat", remote)
             break
@@ -343,7 +344,8 @@ def crawl(app, settle, max_presses, dirs, exclude_prefixes):
 def write_report(result, name):
     base = os.environ.get("FTV_OUT") or os.path.join(tempfile.gettempdir(), "ftv-runs")
     folder = os.path.join(base, datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + re.sub(r"[^A-Za-z0-9_-]+", "-", name))
-    os.makedirs(folder, exist_ok=True)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)
     with open(os.path.join(folder, "crawl.json"), "w") as f:
         json.dump(result, f, indent=2)
     lines = [f"# Focus crawl: {name}", "", f"App: `{result['app']}`. Start: `{result['start']}`. Key presses: {result['presses']}."]
@@ -420,8 +422,11 @@ def main():
                 print(f"{k:>9} -> {describe(focused(dump()))}" + ("" if pkg == (a.expect or os.environ.get('FTV_APP')) or a.expect == "any" else f"   (foreground now {pkg})"))
     elif a.cmd == "text":
         guard(a.expect)
-        adb("shell", "input", "text", a.text.replace(" ", "%s"))
+        import shlex
+        adb("shell", "input", "text", shlex.quote(a.text.replace(" ", "%s")))
     elif a.cmd == "launch":
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_.]*$", a.package):
+            raise SystemExit(f"Invalid package name: {a.package!r}")
         adb("shell", "monkey", "-p", a.package, "-c", "android.intent.category.LEANBACK_LAUNCHER", "1")
     elif a.cmd == "shot":
         with open(a.path, "wb") as f:

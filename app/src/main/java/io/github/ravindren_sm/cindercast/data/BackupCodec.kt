@@ -59,24 +59,29 @@ data class BackupPayload(
 }
 
 /**
- * Passphrase-encrypted local backup codec (`CCBK1` envelope + PBKDF2-HMAC-SHA256 + AES-256-GCM).
+ * Passphrase-encrypted local backup codec (`CCBK2` header-authenticated envelope + PBKDF2-HMAC-SHA256 + AES-256-GCM).
+ * Still reads legacy `CCBK1` backups for backward compatibility.
  *
  * Binary layout:
- * - Bytes `0..4`: `"CCBK1"` magic header
+ * - Bytes `0..4`: `"CCBK2"` magic header (or legacy `"CCBK1"`)
  * - Bytes `5..20`: 16-byte random PBKDF2 salt
- * - Bytes `21..24`: 4-byte big-endian PBKDF2 iteration count (`120_000`)
- * - Bytes `25..`: [AesGcmBox] sealed JSON payload with AAD `"cindercast.backup.v1"`
+ * - Bytes `21..24`: 4-byte big-endian PBKDF2 iteration count (`600_000` default)
+ * - Bytes `25..`: [AesGcmBox] sealed JSON payload (for `CCBK2`, AAD binds `"cindercast.backup.v2"` + 25-byte header)
  */
 object BackupCodec {
     const val CURRENT_VERSION = 1
-    const val DEFAULT_ITERATIONS = 120_000
+    const val MIN_PASSPHRASE_LENGTH = 8
+    const val DEFAULT_ITERATIONS = 600_000
+    const val PRODUCTION_MIN_ITERATIONS = 100_000
     private const val MIN_ITERATIONS = 1_000
     private const val MAX_ITERATIONS = 2_000_000
     private const val SALT_BYTES = 16
     private const val HEADER_BYTES = 5 + SALT_BYTES + 4
     private const val PBKDF2_ALGORITHM = "PBKDF2WithHmacSHA256"
-    private val MAGIC = "CCBK1".toByteArray(Charsets.US_ASCII)
-    private val AAD = "cindercast.backup.v1".toByteArray(Charsets.UTF_8)
+    private val MAGIC_V1 = "CCBK1".toByteArray(Charsets.US_ASCII)
+    private val MAGIC_V2 = "CCBK2".toByteArray(Charsets.US_ASCII)
+    private val AAD_V1 = "cindercast.backup.v1".toByteArray(Charsets.UTF_8)
+    private val AAD_V2_PREFIX = "cindercast.backup.v2:".toByteArray(Charsets.UTF_8)
     private val json = Json { ignoreUnknownKeys = true }
 
     fun seal(
@@ -85,44 +90,58 @@ object BackupCodec {
         iterations: Int = DEFAULT_ITERATIONS,
         random: SecureRandom = SecureRandom(),
     ): ByteArray {
-        require(passphrase.isNotEmpty()) { "Passphrase must not be empty." }
+        require(passphrase.length >= MIN_PASSPHRASE_LENGTH) {
+            "Passphrase must be at least $MIN_PASSPHRASE_LENGTH characters."
+        }
         require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) { "Invalid PBKDF2 iteration count." }
         val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
         val key = deriveKey(passphrase, salt, iterations)
+        val header = ByteArray(HEADER_BYTES).also { h ->
+            System.arraycopy(MAGIC_V2, 0, h, 0, MAGIC_V2.size)
+            System.arraycopy(salt, 0, h, 5, SALT_BYTES)
+            h[21] = (iterations ushr 24).toByte()
+            h[22] = (iterations ushr 16).toByte()
+            h[23] = (iterations ushr 8).toByte()
+            h[24] = iterations.toByte()
+        }
+        val aad = AAD_V2_PREFIX + header
         val plaintext = encodeJson(payload).toByteArray(Charsets.UTF_8)
-        val sealed = AesGcmBox(key).seal(plaintext, AAD)
+        val sealed = AesGcmBox(key).seal(plaintext, aad)
         return ByteArray(HEADER_BYTES + sealed.size).also { out ->
-            System.arraycopy(MAGIC, 0, out, 0, MAGIC.size)
-            System.arraycopy(salt, 0, out, 5, SALT_BYTES)
-            out[21] = (iterations ushr 24).toByte()
-            out[22] = (iterations ushr 16).toByte()
-            out[23] = (iterations ushr 8).toByte()
-            out[24] = iterations.toByte()
+            System.arraycopy(header, 0, out, 0, HEADER_BYTES)
             System.arraycopy(sealed, 0, out, HEADER_BYTES, sealed.size)
         }
     }
 
     @Throws(SealedBoxException::class)
-    fun open(bytes: ByteArray, passphrase: String): BackupPayload {
+    fun open(bytes: ByteArray, passphrase: String): BackupPayload =
+        open(bytes, passphrase, minIterations = PRODUCTION_MIN_ITERATIONS)
+
+    @Throws(SealedBoxException::class)
+    internal fun open(bytes: ByteArray, passphrase: String, minIterations: Int): BackupPayload {
         if (passphrase.isEmpty()) throw SealedBoxException("passphrase required")
         if (bytes.size < HEADER_BYTES) throw SealedBoxException("unrecognized backup format")
-        for (i in MAGIC.indices) {
-            if (bytes[i] != MAGIC[i]) throw SealedBoxException("unrecognized backup format")
-        }
+        val isV2 = MAGIC_V2.indices.all { bytes[it] == MAGIC_V2[it] }
+        val isV1 = !isV2 && MAGIC_V1.indices.all { bytes[it] == MAGIC_V1[it] }
+        if (!isV2 && !isV1) throw SealedBoxException("unrecognized backup format")
+        val header = bytes.copyOfRange(0, HEADER_BYTES)
         val salt = bytes.copyOfRange(5, 5 + SALT_BYTES)
         val iterations = ((bytes[21].toInt() and 0xFF) shl 24) or
             ((bytes[22].toInt() and 0xFF) shl 16) or
             ((bytes[23].toInt() and 0xFF) shl 8) or
             (bytes[24].toInt() and 0xFF)
-        if (iterations !in MIN_ITERATIONS..MAX_ITERATIONS) throw SealedBoxException("unsupported backup parameters")
+        if (iterations !in minIterations.coerceAtLeast(MIN_ITERATIONS)..MAX_ITERATIONS) {
+            throw SealedBoxException("unsupported backup parameters")
+        }
 
         val key = try {
             deriveKey(passphrase, salt, iterations)
         } catch (_: Exception) {
             throw SealedBoxException("key derivation failed")
         }
+        val aad = if (isV2) AAD_V2_PREFIX + header else AAD_V1
         val sealedSlice = bytes.copyOfRange(HEADER_BYTES, bytes.size)
-        val plaintext = AesGcmBox(key).open(sealedSlice, AAD)
+        val plaintext = AesGcmBox(key).open(sealedSlice, aad)
         return try {
             val payload = decodeJson(String(plaintext, Charsets.UTF_8))
                 ?: throw SealedBoxException("unreadable backup payload")

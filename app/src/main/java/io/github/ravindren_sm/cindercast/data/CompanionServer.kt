@@ -49,26 +49,35 @@ sealed interface CompanionStatus {
  * Security invariants:
  * - Binds only while Setup's portal step or the TMDB key dialog is open; stops immediately on close/`ON_STOP`.
  * - Uses `reuseAddress = true`, 5 s socket read timeout, 8 KB header limit, and 16 KB body limit.
- * - Requires a fresh 4-digit [pairingCode] per session, with a 60 s HTTP 429 lockout after 5 wrong attempts.
+ * - Requires a fresh 6-digit [pairingCode] per session, rotates the code after a 60 s lockout (5 wrong attempts),
+ *   and stops accepting after 15 cumulative failures.
+ * - Enforces `Host` and same-origin `Origin` checks on `POST /submit` and adds `nosniff`/`DENY` response headers.
  * - Validates inputs and verifies portal connectivity via [verifyPortal] before calling [onPortalAccepted].
  * - Never logs or echoes credentials, URLs, MACs, or keys.
  */
 class CompanionServer(
     private val mode: CompanionMode,
     private val port: Int = DEFAULT_PORT,
-    val pairingCode: String = generatePairingCode(),
+    initialPairingCode: String = generatePairingCode(),
     private val verifyPortal: suspend (PortalSettings) -> TestResult = { ConnectionTester.run(it) },
     private val onPortalAccepted: suspend (PortalSettings, TestResult.Success) -> Result<Unit> = { _, _ -> Result.success(Unit) },
     private val onTmdbAccepted: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     private val discoverIp: () -> String? = ::discoverLanIpv4,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
+    @Volatile
+    var pairingCode: String = initialPairingCode
+        private set
+
     var status: CompanionStatus by mutableStateOf(CompanionStatus.Stopped)
         private set
 
     @Volatile
     var actualPort: Int = -1
         private set
+
+    @Volatile
+    private var boundLanIp: String? = null
 
     private val running = AtomicBoolean(false)
     private val submissionAccepted = AtomicBoolean(false)
@@ -78,8 +87,13 @@ class CompanionServer(
     private var workers: ExecutorService? = null
 
     private val authLock = Any()
-    private var failedAttempts = 0
-    private var lockedUntilMillis = 0L
+    private sealed interface PairingAuthState {
+        data class Active(val code: String, val attempts: Int, val totalFailures: Int) : PairingAuthState
+        data class Locked(val untilMillis: Long, val totalFailures: Int) : PairingAuthState
+        data object Exhausted : PairingAuthState
+        data object Accepted : PairingAuthState
+    }
+    private var authState: PairingAuthState = PairingAuthState.Active(initialPairingCode, attempts = 0, totalFailures = 0)
 
     fun start(): CompanionStatus {
         synchronized(lock) {
@@ -108,6 +122,7 @@ class CompanionServer(
             }
             workers = pool
             val lanIp = runCatching { discoverIp() }.getOrNull()
+            boundLanIp = lanIp
             val url = lanIp?.let { "http://$it:$boundPort" }
             val current = CompanionStatus.Running(url, boundPort, pairingCode)
             status = current
@@ -226,7 +241,34 @@ class CompanionServer(
         }
     }
 
+    private fun isAllowedHost(hostHeader: String?): Boolean {
+        val raw = hostHeader?.trim()?.lowercase() ?: return false
+        val portNow = actualPort
+        if (portNow <= 0) return false
+        val allowed = buildSet {
+            add("127.0.0.1:$portNow")
+            add("localhost:$portNow")
+            add("127.0.0.1")
+            add("localhost")
+            boundLanIp?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { ip ->
+                add("$ip:$portNow")
+                add(ip)
+            }
+        }
+        return raw in allowed
+    }
+
     private fun handleSubmit(input: InputStream, output: OutputStream, headers: Map<String, String>) {
+        val hostHeader = headers["host"]?.trim()
+        if (!isAllowedHost(hostHeader)) {
+            writeResponse(output, 403, "Forbidden", "text/plain; charset=utf-8", "Invalid Host header.")
+            return
+        }
+        val originHeader = headers["origin"]?.trim()
+        if (!originHeader.isNullOrEmpty() && !originHeader.equals("http://$hostHeader", ignoreCase = true)) {
+            writeResponse(output, 403, "Forbidden", "text/plain; charset=utf-8", "Cross-origin request blocked.")
+            return
+        }
         val lenStr = headers["content-length"]
         val contentLength = lenStr?.toIntOrNull()
         if (contentLength == null || contentLength < 0) {
@@ -258,6 +300,10 @@ class CompanionServer(
         when (authOutcome) {
             is AuthOutcome.Locked -> {
                 respond(429, "Too Many Requests", "Too many wrong pairing codes. Try again in 60 seconds.")
+                return
+            }
+            is AuthOutcome.Exhausted -> {
+                respond(403, "Forbidden", "Too many failed pairing attempts. Reopen setup on TV.")
                 return
             }
             is AuthOutcome.Wrong -> {
@@ -308,8 +354,8 @@ class CompanionServer(
             }
             CompanionMode.TMDB -> {
                 val key = (params["tmdbKey"] ?: params["key"].orEmpty()).trim()
-                if (key.isEmpty()) {
-                    respond(422, "Unprocessable Entity", "Enter a non-empty API key.")
+                if (!TMDB_KEY_REGEX.matches(key)) {
+                    respond(422, "Unprocessable Entity", "Enter a valid API key (16–512 printable ASCII characters, no spaces).")
                     return
                 }
                 if (!submissionAccepted.compareAndSet(false, true)) {
@@ -318,6 +364,7 @@ class CompanionServer(
                 }
                 val saved = runBlocking { onTmdbAccepted(key) }
                 if (saved.isSuccess) {
+                    synchronized(authLock) { authState = PairingAuthState.Accepted }
                     stopAccepting()
                     respond(200, "OK", "API key sent to TV. You can close this page.")
                 } else {
@@ -332,28 +379,49 @@ class CompanionServer(
         data object Ok : AuthOutcome
         class Wrong(val remaining: Int) : AuthOutcome
         data object Locked : AuthOutcome
+        data object Exhausted : AuthOutcome
     }
 
     private fun checkPairingCode(submitted: String): AuthOutcome = synchronized(authLock) {
         val now = nowMillis()
-        if (lockedUntilMillis > now) return@synchronized AuthOutcome.Locked
-        if (lockedUntilMillis != 0L && now >= lockedUntilMillis) {
-            failedAttempts = 0
-            lockedUntilMillis = 0L
+        val current = when (val s = authState) {
+            is PairingAuthState.Exhausted -> return@synchronized AuthOutcome.Exhausted
+            is PairingAuthState.Accepted -> return@synchronized AuthOutcome.Locked
+            is PairingAuthState.Locked -> {
+                if (now < s.untilMillis) return@synchronized AuthOutcome.Locked
+                if (s.totalFailures >= MAX_TOTAL_FAILURES) {
+                    authState = PairingAuthState.Exhausted
+                    stopAccepting()
+                    return@synchronized AuthOutcome.Exhausted
+                }
+                val rotated = generatePairingCode()
+                pairingCode = rotated
+                val curStatus = status
+                if (curStatus is CompanionStatus.Running) {
+                    status = curStatus.copy(pairingCode = rotated)
+                }
+                PairingAuthState.Active(rotated, attempts = 0, totalFailures = s.totalFailures).also { authState = it }
+            }
+            is PairingAuthState.Active -> s
         }
-        val expectedBytes = pairingCode.toByteArray(Charsets.UTF_8)
+        val expectedBytes = current.code.toByteArray(Charsets.UTF_8)
         val actualBytes = submitted.toByteArray(Charsets.UTF_8)
         if (expectedBytes.size == actualBytes.size && MessageDigest.isEqual(expectedBytes, actualBytes)) {
-            failedAttempts = 0
-            lockedUntilMillis = 0L
+            authState = current.copy(attempts = 0)
             return@synchronized AuthOutcome.Ok
         }
-        failedAttempts++
-        if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
-            lockedUntilMillis = now + LOCKOUT_MILLIS
+        val nextAttempts = current.attempts + 1
+        val nextTotal = current.totalFailures + 1
+        if (nextTotal >= MAX_TOTAL_FAILURES) {
+            authState = PairingAuthState.Exhausted
+            stopAccepting()
+            AuthOutcome.Exhausted
+        } else if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
+            authState = PairingAuthState.Locked(now + LOCKOUT_MILLIS, totalFailures = nextTotal)
             AuthOutcome.Locked
         } else {
-            AuthOutcome.Wrong(MAX_FAILED_ATTEMPTS - failedAttempts)
+            authState = current.copy(attempts = nextAttempts, totalFailures = nextTotal)
+            AuthOutcome.Wrong(MAX_FAILED_ATTEMPTS - nextAttempts)
         }
     }
 
@@ -425,6 +493,8 @@ class CompanionServer(
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
             append("Cache-Control: no-store\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("X-Frame-Options: DENY\r\n")
             append("Connection: close\r\n\r\n")
         }.toByteArray(Charsets.US_ASCII)
         output.write(headers)
@@ -481,10 +551,10 @@ class CompanionServer(
             <body>
               <div class="card">
                 <h1>$heading</h1>
-                <p>Enter the 4-digit pairing code shown on your TV. Submitted values are encrypted directly on your TV.</p>
+                <p>Enter the 6-digit pairing code shown on your TV. Use this page only on a trusted home Wi-Fi network; submitted values are encrypted on your TV.</p>
                 <form method="POST" action="/submit">
-                  <label for="pairingCode">4-Digit Pairing Code</label>
-                  <input id="pairingCode" name="pairingCode" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="0000" autocomplete="off" />
+                  <label for="pairingCode">6-Digit Pairing Code</label>
+                  <input id="pairingCode" name="pairingCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="000000" autocomplete="off" />
                   $fieldsHtml
                   <button type="submit">Save to TV</button>
                 </form>
@@ -527,13 +597,15 @@ class CompanionServer(
         const val MAX_BODY_BYTES = 16 * 1024
         const val SOCKET_TIMEOUT_MS = 5_000
         const val MAX_FAILED_ATTEMPTS = 5
+        const val MAX_TOTAL_FAILURES = 15
         const val LOCKOUT_MILLIS = 60_000L
         private const val MAX_WORKERS = 4
         const val PORT_BUSY_MESSAGE = "Port 8080 is busy on this device; enter details using the remote."
+        private val TMDB_KEY_REGEX = Regex("^[A-Za-z0-9._-]{16,512}$")
 
         private val random = SecureRandom()
 
-        fun generatePairingCode(): String = random.nextInt(10_000).toString().padStart(4, '0')
+        fun generatePairingCode(): String = random.nextInt(1_000_000).toString().padStart(6, '0')
 
         /** Discovers the device's LAN IPv4 address via [NetworkInterface], or null if unavailable. */
         fun discoverLanIpv4(): String? {

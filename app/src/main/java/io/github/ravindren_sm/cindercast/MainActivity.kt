@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AppDiagnostics.installCrashHandler(filesDir)
         AppDiagnostics.log(DiagCategory.SYSTEM, "app started")
-        runCatching { io.github.ravindren_sm.cindercast.data.SportsGuideJob.schedule(applicationContext) }
+        runCatching { io.github.ravindren_sm.cindercast.data.SportsGuideJob.syncSchedule(applicationContext) }
         io.github.ravindren_sm.cindercast.data.CaptureGuard.apply(this)   // before the first frame is drawn
         val store = try {
             SettingsStore(File(filesDir, SETTINGS_FILE), AndroidKeystoreKey.box())

@@ -412,7 +412,9 @@ class AppShellIntegrationTest {
             rule.onNodeWithText("Backup & Restore").performClick()
             rule.waitForIdle()
             rule.onNodeWithText("Export…").performClick()
-            rule.waitForIdle()
+            rule.waitUntil(timeoutMillis = 5_000) {
+                rule.onAllNodesWithTag("backup-export-pass").fetchSemanticsNodes().isNotEmpty()
+            }
 
             rule.onNodeWithTag("backup-export-pass").performClick()
             rule.waitForIdle()
@@ -439,7 +441,7 @@ class AppShellIntegrationTest {
                     lastProfileId = snapshot.profiles.first().id,
                 )
                 storage.saveToAppStorage(
-                    io.github.ravindren_sm.cindercast.data.BackupCodec.seal(payload, "restore-pass-123", iterations = 1_000),
+                    io.github.ravindren_sm.cindercast.data.BackupCodec.seal(payload, "restore-pass-123", iterations = 100_000),
                     "app-shell-test.cindercast",
                 ).getOrThrow()
             }
@@ -453,7 +455,9 @@ class AppShellIntegrationTest {
             }
 
             rule.onNodeWithText("Restore…").performClick()
-            rule.waitForIdle()
+            rule.waitUntil(timeoutMillis = 5_000) {
+                rule.onAllNodesWithTag("backup-restore-pass").fetchSemanticsNodes().isNotEmpty()
+            }
             rule.onNodeWithTag("backup-restore-pass").performClick()
             rule.waitForIdle()
             rule.onNode(hasSetTextAction()).performTextInput("restore-pass-123")

@@ -56,4 +56,19 @@ class JsonObjectStreamTest {
         val (_, list) = channels(MockResponse().setBody(body).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
         assertTrue((list?.size ?: 0) in 1 until 2_000)
     }
+
+    @Test fun `enforces entry size, total byte, and object count caps`() {
+        val bigEntry = """{"js":[{"id":"1","pad":"${"x".repeat(200)}"}]}"""
+        val out1 = mutableListOf<String>()
+        assertFalse(JsonObjectStream.read(bigEntry.byteInputStream(), maxEntryBytes = 64) { out1 += it })
+        assertTrue(out1.isEmpty())
+
+        val many = List(10) { """{"id":"$it"}""" }.joinToString(",", """{"js":[""", "]}")
+        val out2 = mutableListOf<String>()
+        assertFalse(JsonObjectStream.read(many.byteInputStream(), maxObjects = 3) { out2 += it })
+        assertEquals(3, out2.size)
+
+        val out3 = mutableListOf<String>()
+        assertFalse(JsonObjectStream.read(many.byteInputStream(), maxTotalBytes = 16) { out3 += it })
+    }
 }

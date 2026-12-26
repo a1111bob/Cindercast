@@ -111,6 +111,11 @@ class WeatherService(
 ) {
     private val prefs = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
     private val client = OkHttpClient.Builder()
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            if (!chain.request().url.isHttps) throw java.io.IOException("Non-HTTPS request blocked.")
+            chain.proceed(chain.request())
+        }
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
@@ -183,7 +188,20 @@ class WeatherService(
     private fun fetchString(url: String): String? = try {
         val req = Request.Builder().url(url).build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
+            if (!resp.isSuccessful) null
+            else resp.body?.byteStream()?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(4 * 1024)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > 512 * 1024) return@use null
+                    out.write(buf, 0, n)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
         }
     } catch (_: Exception) {
         null

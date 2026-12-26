@@ -127,4 +127,37 @@ class HttpProbeRedirectTest {
         kotlin.test.assertEquals(1, out.size)
         s.shutdown()
     }
+
+    @Test fun `strips sensitive headers on cross-origin redirect and handles malformed header without throwing`() {
+        val target = okhttp3.mockwebserver.MockWebServer().apply { start() }
+        val origin = okhttp3.mockwebserver.MockWebServer().apply { start() }
+        try {
+            origin.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(302).setHeader("Location", target.url("/edge").toString()))
+            target.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(200).setBody("OK"))
+            val headers = mapOf(
+                "Authorization" to "Bearer secret",
+                "Cookie" to "mac=00:1A:79:00:00:01",
+                "Referer" to "http://portal.test/",
+                "User-Agent" to "CindercastTest",
+            )
+            val out = HttpProbe(budget(5)).sendFollowingRedirects(
+                ProbeRequest("GET", origin.url("/start").toString(), headers, "stream"),
+                2,
+            )
+            kotlin.test.assertEquals(2, out.size)
+            val edgeReq = target.takeRequest()
+            kotlin.test.assertNull(edgeReq.getHeader("Authorization"))
+            kotlin.test.assertNull(edgeReq.getHeader("Cookie"))
+            kotlin.test.assertNull(edgeReq.getHeader("Referer"))
+            kotlin.test.assertEquals("CindercastTest", edgeReq.getHeader("User-Agent"))
+
+            val bad = HttpProbe(budget(5)).send(
+                ProbeRequest("GET", origin.url("/bad").toString(), mapOf("Authorization" to "Bearer bad\r\nheader"), "bad"),
+            )
+            kotlin.test.assertTrue(bad is ProbeOutcome.Failure)
+        } finally {
+            origin.shutdown()
+            target.shutdown()
+        }
+    }
 }

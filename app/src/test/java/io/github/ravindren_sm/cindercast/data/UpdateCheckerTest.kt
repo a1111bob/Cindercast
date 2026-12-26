@@ -388,6 +388,38 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun `downloadApk fails closed when SHA-256 is missing and blocks non-GitHub hosts`() {
+        val apkBytes = fakeApkBytes(2048)
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(apkBytes)))
+
+        val checker = UpdateChecker(prefs = InMemoryPrefs(), currentVersion = "0.3.1", requireHttps = false)
+        val missingSha = checker.downloadApk(
+            update = UpdateInfo(
+                version = "v0.3.2",
+                releaseUrl = UpdateChecker.RELEASES_URL,
+                apkUrl = server.url("/app.apk").toString(),
+                apkSha256 = null,
+                sha256Url = null,
+            ),
+            destDir = tempDir,
+        )
+        assertTrue(missingSha is DownloadResult.Failed)
+        assertTrue(tempDir.listFiles().orEmpty().isEmpty())
+
+        val httpsChecker = UpdateChecker(prefs = InMemoryPrefs(), currentVersion = "0.3.1", requireHttps = true)
+        val badHost = httpsChecker.downloadApk(
+            update = UpdateInfo(
+                version = "v0.3.2",
+                releaseUrl = UpdateChecker.RELEASES_URL,
+                apkUrl = "https://evil.example.test/Cindercast-v0.3.2.apk",
+                apkSha256 = sha256Hex(apkBytes),
+            ),
+            destDir = tempDir,
+        )
+        assertTrue(badHost is DownloadResult.Failed)
+    }
+
+    @Test
     fun `recordCurrentVersion saves previous version on upgrade only`() {
         val prefs = InMemoryPrefs()
         val v29 = UpdateChecker(prefs = prefs, currentVersion = "0.2.9", requireHttps = false)
