@@ -17,25 +17,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The project targets Java 17 (sourceCompatibility and jvmTarget); Gradle 9.5.0 runs on 17.
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       # Installs the SDK and accepts licences; compileSdk is 37 (app/build.gradle.kts).
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Test and assemble
         run: ./gradlew :provider:test :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cindercast-debug
           path: app/build/outputs/apk/debug/app-debug.apk

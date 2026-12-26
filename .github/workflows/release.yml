@@ -29,20 +29,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Project targets Java 17 (sourceCompatibility and jvmTarget); Gradle 9.5.0 runs on 17.
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       # Installs the SDK and accepts licences; compileSdk is 37 (app/build.gradle.kts).
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Secret scan
         run: bash scripts/secret_scan.sh --tree
@@ -155,7 +155,7 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/release"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             ${{ runner.temp }}/dist/Cindercast-${{ github.ref_name }}.apk
