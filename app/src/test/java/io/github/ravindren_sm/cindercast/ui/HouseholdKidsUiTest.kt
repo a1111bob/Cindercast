@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -304,5 +305,65 @@ class HouseholdKidsUiTest {
         rule.onNodeWithText("✓  ui-test.cindercast").assertIsDisplayed()
         rule.onNodeWithTag("backup-restore-run").performClick()
         rule.onNodeWithText("Enter the backup passphrase.").assertIsDisplayed()
+    }
+
+    @Test
+    fun `SetupScreen exposes Restore from backup button and invokes callback`() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val store = SettingsStore(File(context.cacheDir, "setup_restore_btn.bin").apply { delete() }, testBox())
+        val memory = FocusMemory()
+        var restoreClicked = false
+
+        rule.setContent {
+            CindercastTheme {
+                SetupScreen(
+                    store = store,
+                    memory = memory,
+                    notice = null,
+                    onSaved = {},
+                    onSkip = {},
+                    onRestoreBackup = { restoreClicked = true },
+                )
+            }
+        }
+
+        rule.onNodeWithTag("setup-restore").assertIsDisplayed().performClick()
+        assertTrue(restoreClicked)
+    }
+
+    @Test
+    fun `BackupDialog hides mode tabs when allowModeSwitch is false and starts Wi-Fi upload transfer`() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val storage = BackupStorage(context)
+        val memory = FocusMemory()
+        var activeServer: CompanionServer? = null
+
+        rule.setContent {
+            CindercastTheme {
+                BackupDialog(
+                    initialMode = BackupDialogMode.RESTORE,
+                    memory = memory,
+                    storage = storage,
+                    allowModeSwitch = false,
+                    companionPort = 0,
+                    onCompanionServerChange = { activeServer = it },
+                    onExport = { _, _, _ -> Result.success("Saved") },
+                    onRestore = { _, _, _ -> Result.success("Restored") },
+                    onClose = {},
+                )
+            }
+        }
+
+        // Single-purpose Restore dialog must not show Export/Restore header tabs.
+        assertTrue(rule.onAllNodesWithTag("backup-tab-export").fetchSemanticsNodes().isEmpty())
+        assertTrue(rule.onAllNodesWithTag("backup-tab-restore").fetchSemanticsNodes().isEmpty())
+        assertNull(activeServer)
+
+        rule.onNodeWithTag("backup-phone-upload").performClick()
+        rule.waitForIdle()
+        val srv = activeServer!!
+        val running = srv.status as CompanionStatus.Running
+        rule.onNodeWithText("Code: ${running.pairingCode}").assertIsDisplayed()
+        srv.stop()
     }
 }

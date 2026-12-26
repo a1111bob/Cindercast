@@ -40,8 +40,8 @@ android {
         minSdk = 25
         targetSdk = 37
         // 0.3.0 is code 300: minor x 100 + patch, the same rule as .github/workflows/release.yml.
-        versionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 302
-        versionName = providers.gradleProperty("versionName").orNull ?: "0.3.2"
+        versionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 303
+        versionName = providers.gradleProperty("versionName").orNull ?: "0.3.3"
 
         // The device has no 64-bit ABI, so ship the 32-bit ABI only. Pass -Pemulator=true for an arm64 emulator build.
         ndk {

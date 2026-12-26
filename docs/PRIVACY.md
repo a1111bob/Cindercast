@@ -29,10 +29,11 @@ and no server of its own.
 | github.com / objects.githubusercontent.com / release-assets.githubusercontent.com | Verified release APK and SHA-256 checksum | Only when you press Install update or Download & verify (Settings > About) |
 | datasets.imdbws.com (IMDb) | A download request for IMDb's public ratings file; nothing about you or your titles | Disabled in release builds. In source builds, when you press Download or during periodic background refresh once IMDb IDs exist |
 
-While the setup screen's portal step or the TMDB key dialog is open, the TV runs a temporary local web page on your home network so
-you can enter details from a phone. It requires the 6-digit pairing code shown on the TV (which rotates after lockout), enforces
-`Host`/`Origin` checks, and closes automatically when saved or dismissed. That local page uses plain HTTP; use it only on a trusted
-home Wi-Fi network.
+While the setup screen's portal step, the TMDB key dialog, or a backup Wi-Fi transfer is open, the TV runs a temporary local web
+page on your home network so you can enter details or send/download an encrypted `.cindercast` backup file from a phone or computer.
+Backup transfers carry encrypted ciphertext only — your backup passphrase stays on the TV. The local page requires the 6-digit
+pairing code shown on the TV (which rotates after lockout), enforces `Host`/`Origin` checks, and closes automatically when finished
+or dismissed. Because it uses plain HTTP, use it only on a trusted home Wi-Fi network.
 
 There is no crash reporting, no analytics, and no remote logging.
 

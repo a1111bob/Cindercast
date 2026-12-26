@@ -1168,6 +1168,9 @@ fun AppShell(
                 companionPort = companionPort,
                 verifyPortal = verifyPortal,
                 onCompanionServerChange = onCompanionServerChange,
+                onRestoreBackup = {
+                    settingsModal = SettingsModal.Backup(BackupDialogMode.RESTORE, returnToRollback = false)
+                },
             )
         } else if (stack.current.route == Route.LIVE_PLAYER) {
             // Full screen: no tab bar or status line over the video (a focused tab would leave on Select).
@@ -2156,6 +2159,9 @@ fun AppShell(
                 liveGroupPrefs = liveGroupPrefs,
                 autoPlayNext = autoPlayNext,
                 profileId = profileId,
+                companionPort = companionPort,
+                onCompanionServerChange = onCompanionServerChange,
+                allowModeSwitch = false,
                 onApplied = { restored ->
                     profiles = restored.profiles
                     profileId = restored.targetProfile.id
@@ -2192,6 +2198,10 @@ fun AppShell(
                     statsTick++
                     withContext(Dispatchers.IO) { favorites.reload() }
                     loadTiles()
+                    if (stack.current.route == Route.SETUP && restored.portalSettings != null) {
+                        stack = NavStack.start(Route.HOME)
+                        settingsModal = SettingsModal.None
+                    }
                 },
                 onExportSuccess = { rollbackBackupCompleted = true },
                 onClose = {
@@ -2601,6 +2611,9 @@ private fun AppShellBackupOverlay(
     liveGroupPrefs: android.content.SharedPreferences,
     autoPlayNext: Boolean,
     profileId: Long,
+    companionPort: Int = CompanionServer.DEFAULT_PORT,
+    onCompanionServerChange: ((CompanionServer?) -> Unit)? = null,
+    allowModeSwitch: Boolean = false,
     onApplied: suspend (RestoredBackupState) -> Unit,
     onExportSuccess: () -> Unit = {},
     onClose: () -> Unit,
@@ -2609,6 +2622,9 @@ private fun AppShellBackupOverlay(
         initialMode = mode,
         memory = memory,
         storage = storage,
+        allowModeSwitch = allowModeSwitch,
+        companionPort = companionPort,
+        onCompanionServerChange = onCompanionServerChange,
         onExport = { passphrase, destination, safUri ->
             runCatching {
                 val snapshot = repo.exportSnapshot()

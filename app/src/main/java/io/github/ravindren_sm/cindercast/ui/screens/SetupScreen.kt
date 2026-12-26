@@ -69,6 +69,7 @@ fun SetupScreen(
     companionPort: Int = CompanionServer.DEFAULT_PORT,
     verifyPortal: suspend (PortalSettings) -> TestResult = { ConnectionTester.run(it) },
     onCompanionServerChange: ((CompanionServer?) -> Unit)? = null,
+    onRestoreBackup: (() -> Unit)? = null,
 ) {
     var step by remember { mutableStateOf(SetupStep.WELCOME) }
     var url by remember { mutableStateOf("") }
@@ -181,6 +182,9 @@ fun SetupScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.S3)) {
                 OsButton("setup-start", memory, "Configure portal", onSelect = { step = SetupStep.PORTAL }, primary = true)
+                if (onRestoreBackup != null) {
+                    OsButton("setup-restore", memory, "Restore from backup", onSelect = onRestoreBackup)
+                }
                 OsButton("setup-skip", memory, "Skip for now", onSelect = onSkip)
             }
         } else {

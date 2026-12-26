@@ -258,6 +258,18 @@ class BackupStorage(
             type = "*/*"
         }
 
+    fun canOpenDocument(): Boolean = try {
+        openDocumentIntent().resolveActivity(context.packageManager) != null
+    } catch (_: Exception) {
+        false
+    }
+
+    fun canCreateDocument(): Boolean = try {
+        createDocumentIntent().resolveActivity(context.packageManager) != null
+    } catch (_: Exception) {
+        false
+    }
+
     /** Runs a SAF launcher safely on stripped Fire TV builds that omit DocumentsUI. */
     fun launchSafSafely(launcher: () -> Unit): Boolean = try {
         launcher()

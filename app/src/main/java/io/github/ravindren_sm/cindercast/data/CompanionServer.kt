@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -29,8 +30,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** What the local-network companion web form collects. */
-enum class CompanionMode { PORTAL, TMDB }
+/** What the local-network companion web form collects or serves. */
+enum class CompanionMode { PORTAL, TMDB, BACKUP_UPLOAD, BACKUP_DOWNLOAD }
 
 /** Current lifecycle state of [CompanionServer]. */
 sealed interface CompanionStatus {
@@ -62,6 +63,8 @@ class CompanionServer(
     private val verifyPortal: suspend (PortalSettings) -> TestResult = { ConnectionTester.run(it) },
     private val onPortalAccepted: suspend (PortalSettings, TestResult.Success) -> Result<Unit> = { _, _ -> Result.success(Unit) },
     private val onTmdbAccepted: suspend (String) -> Result<Unit> = { Result.success(Unit) },
+    private val onBackupUploaded: suspend (String, ByteArray) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+    private val backupDownloadProvider: suspend () -> Pair<String, ByteArray>? = { null },
     private val discoverIp: () -> String? = ::discoverLanIpv4,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
@@ -226,7 +229,7 @@ class CompanionServer(
                     writeResponse(output, 405, "Method Not Allowed", "text/plain; charset=utf-8", "Use POST to submit.")
                 }
                 method == "POST" && rawPath == "/submit" -> {
-                    handleSubmit(input, output, headers)
+                    handleSubmit(socket, input, output, headers)
                 }
                 else -> {
                     writeResponse(output, 404, "Not Found", "text/plain; charset=utf-8", "Not found.")
@@ -258,7 +261,7 @@ class CompanionServer(
         return raw in allowed
     }
 
-    private fun handleSubmit(input: InputStream, output: OutputStream, headers: Map<String, String>) {
+    private fun handleSubmit(socket: Socket, input: InputStream, output: OutputStream, headers: Map<String, String>) {
         val hostHeader = headers["host"]?.trim()
         if (!isAllowedHost(hostHeader)) {
             writeResponse(output, 403, "Forbidden", "text/plain; charset=utf-8", "Invalid Host header.")
@@ -267,6 +270,10 @@ class CompanionServer(
         val originHeader = headers["origin"]?.trim()
         if (!originHeader.isNullOrEmpty() && !originHeader.equals("http://$hostHeader", ignoreCase = true)) {
             writeResponse(output, 403, "Forbidden", "text/plain; charset=utf-8", "Cross-origin request blocked.")
+            return
+        }
+        if (mode == CompanionMode.BACKUP_UPLOAD) {
+            handleBackupUpload(socket, input, output, headers)
             return
         }
         val lenStr = headers["content-length"]
@@ -372,6 +379,82 @@ class CompanionServer(
                     respond(500, "Internal Server Error", "Could not save the API key on this device.")
                 }
             }
+            CompanionMode.BACKUP_DOWNLOAD -> {
+                val item = runBlocking { backupDownloadProvider() }
+                if (item == null) {
+                    respond(404, "Not Found", "No backup file available to download.")
+                    return
+                }
+                val (rawName, bytes) = item
+                val safeName = sanitizeBackupFilename(rawName)
+                if (!submissionAccepted.compareAndSet(false, true)) {
+                    respond(409, "Conflict", "Download already completed.")
+                    return
+                }
+                synchronized(authLock) { authState = PairingAuthState.Accepted }
+                stopAccepting()
+                writeBinaryResponse(output, 200, "OK", "application/octet-stream", safeName, bytes)
+            }
+            CompanionMode.BACKUP_UPLOAD -> Unit
+        }
+    }
+
+    private fun handleBackupUpload(socket: Socket, input: InputStream, output: OutputStream, headers: Map<String, String>) {
+        // Authenticate BEFORE streaming up to 16 MiB from the client.
+        val submittedCode = headers["x-pairing-code"]?.trim().orEmpty()
+        when (val authOutcome = checkPairingCode(submittedCode)) {
+            is AuthOutcome.Locked -> {
+                writeResponse(output, 429, "Too Many Requests", "text/plain; charset=utf-8", "Too many wrong pairing codes. Try again in 60 seconds.")
+                return
+            }
+            is AuthOutcome.Exhausted -> {
+                writeResponse(output, 403, "Forbidden", "text/plain; charset=utf-8", "Too many failed pairing attempts. Reopen transfer on TV.")
+                return
+            }
+            is AuthOutcome.Wrong -> {
+                writeResponse(output, 403, "Forbidden", "text/plain; charset=utf-8", "Wrong pairing code. ${authOutcome.remaining} attempts left.")
+                return
+            }
+            AuthOutcome.Ok -> Unit
+        }
+        val contentLength = headers["content-length"]?.toIntOrNull()
+        if (contentLength == null || contentLength < 0) {
+            writeResponse(output, 411, "Length Required", "text/plain; charset=utf-8", "Content-Length required.")
+            return
+        }
+        if (contentLength > MAX_BACKUP_UPLOAD_BYTES) {
+            writeResponse(output, 413, "Payload Too Large", "text/plain; charset=utf-8", "Backup file exceeds 16 MB limit.")
+            return
+        }
+        if (contentLength < MIN_BACKUP_BYTES) {
+            writeResponse(output, 422, "Unprocessable Entity", "text/plain; charset=utf-8", "Not a valid .cindercast backup file.")
+            return
+        }
+        runCatching { socket.soTimeout = BACKUP_SOCKET_TIMEOUT_MS }
+        val bodyBytes = readExact(input, contentLength) ?: run {
+            writeResponse(output, 400, "Bad Request", "text/plain; charset=utf-8", "Incomplete upload.")
+            return
+        }
+        if (!isValidBackupMagic(bodyBytes)) {
+            writeResponse(output, 422, "Unprocessable Entity", "text/plain; charset=utf-8", "Not a valid .cindercast backup file.")
+            return
+        }
+        val decodedName = headers["x-backup-name"]?.let { raw ->
+            runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        }.orEmpty()
+        val safeName = sanitizeBackupFilename(decodedName)
+        if (!submissionAccepted.compareAndSet(false, true)) {
+            writeResponse(output, 409, "Conflict", "text/plain; charset=utf-8", "Backup transfer already completed.")
+            return
+        }
+        val saved = runBlocking { onBackupUploaded(safeName, bodyBytes) }
+        if (saved.isSuccess) {
+            synchronized(authLock) { authState = PairingAuthState.Accepted }
+            stopAccepting()
+            writeResponse(output, 200, "OK", "text/plain; charset=utf-8", "Backup received on TV. Enter your passphrase on the TV to restore.")
+        } else {
+            submissionAccepted.set(false)
+            writeResponse(output, 500, "Internal Server Error", "text/plain; charset=utf-8", "Could not save the backup file on this device.")
         }
     }
 
@@ -502,7 +585,102 @@ class CompanionServer(
         output.flush()
     }
 
+    private fun writeBinaryResponse(
+        output: OutputStream,
+        status: Int,
+        reason: String,
+        contentType: String,
+        fileName: String,
+        bodyBytes: ByteArray,
+    ) {
+        val headers = buildString {
+            append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
+            append("Content-Type: ").append(contentType).append("\r\n")
+            append("Content-Disposition: attachment; filename=\"").append(fileName).append("\"\r\n")
+            append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("X-Frame-Options: DENY\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(Charsets.US_ASCII)
+        output.write(headers)
+        output.write(bodyBytes)
+        output.flush()
+    }
+
     private fun renderFormHtml(): String {
+        if (mode == CompanionMode.BACKUP_UPLOAD) {
+            return """
+                <!doctype html>
+                <html lang="en">
+                <head>
+                  <meta charset="utf-8" />
+                  <meta name="viewport" content="width=device-width, initial-scale=1" />
+                  <title>Cindercast · Send Backup to TV</title>
+                  <style>
+                    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0f1116; color: #f1f5f9; margin: 0; padding: 24px; }
+                    .card { max-width: 460px; margin: 0 auto; background: #1a1f29; border-radius: 14px; padding: 24px; }
+                    h1 { font-size: 20px; margin: 0 0 8px; }
+                    p { color: #94a3b8; font-size: 14px; line-height: 1.5; margin: 0 0 18px; }
+                    label { display: block; font-size: 14px; margin: 14px 0 6px; color: #cbd5e1; }
+                    input { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 8px; border: 1px solid #334155; background: #0f1116; color: #f8fafc; font-size: 16px; }
+                    button { width: 100%; margin-top: 20px; padding: 14px; border: 0; border-radius: 8px; background: #f97316; color: #0f1116; font-weight: 700; font-size: 16px; cursor: pointer; }
+                    button:disabled { opacity: 0.6; cursor: default; }
+                    .status { margin-top: 16px; font-size: 15px; line-height: 1.5; }
+                    .ok { color: #22c55e; }
+                    .err { color: #ef4444; }
+                  </style>
+                </head>
+                <body>
+                  <div class="card">
+                    <h1>Cindercast · Send Backup to TV</h1>
+                    <p>Choose your encrypted <code>.cindercast</code> backup file and enter the 6-digit pairing code shown on your TV. Only the encrypted file is sent; your passphrase stays on the TV.</p>
+                    <form id="uploadForm">
+                      <label for="pairingCode">6-Digit Pairing Code</label>
+                      <input id="pairingCode" name="pairingCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="000000" autocomplete="off" />
+                      <label for="backupFile">Backup file (.cindercast)</label>
+                      <input id="backupFile" name="backupFile" type="file" accept=".cindercast,*/*" required />
+                      <button id="submitBtn" type="submit">Send backup to TV</button>
+                    </form>
+                    <div id="status" class="status"></div>
+                  </div>
+                  <script>
+                    document.getElementById('uploadForm').addEventListener('submit', async function (e) {
+                      e.preventDefault();
+                      var code = document.getElementById('pairingCode').value.trim();
+                      var fileInput = document.getElementById('backupFile');
+                      var status = document.getElementById('status');
+                      var btn = document.getElementById('submitBtn');
+                      var file = fileInput.files && fileInput.files[0];
+                      if (!file) { status.className = 'status err'; status.textContent = 'Select a .cindercast file first.'; return; }
+                      btn.disabled = true;
+                      status.className = 'status';
+                      status.textContent = 'Sending backup to TV…';
+                      try {
+                        var resp = await fetch('/submit', {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/octet-stream',
+                            'X-Pairing-Code': code,
+                            'X-Backup-Name': encodeURIComponent(file.name)
+                          },
+                          body: file
+                        });
+                        var text = await resp.text();
+                        status.className = resp.ok ? 'status ok' : 'status err';
+                        status.textContent = text;
+                        if (!resp.ok) btn.disabled = false;
+                      } catch (err) {
+                        status.className = 'status err';
+                        status.textContent = 'Could not reach the TV. Check your Wi-Fi connection.';
+                        btn.disabled = false;
+                      }
+                    });
+                  </script>
+                </body>
+                </html>
+            """.trimIndent()
+        }
         val fieldsHtml = when (mode) {
             CompanionMode.PORTAL -> """
                 <label for="portalUrl">Portal URL</label>
@@ -527,8 +705,21 @@ class CompanionServer(
                 <label for="tmdbKey">TMDB API Key</label>
                 <input id="tmdbKey" name="tmdbKey" type="password" required placeholder="Paste API key" autocomplete="off" autocapitalize="none" spellcheck="false" />
             """.trimIndent()
+            CompanionMode.BACKUP_DOWNLOAD -> ""
+            CompanionMode.BACKUP_UPLOAD -> ""
         }
-        val heading = if (mode == CompanionMode.PORTAL) "Cindercast · Portal Setup" else "Cindercast · TMDB API Key"
+        val heading = when (mode) {
+            CompanionMode.PORTAL -> "Cindercast · Portal Setup"
+            CompanionMode.TMDB -> "Cindercast · TMDB API Key"
+            CompanionMode.BACKUP_DOWNLOAD -> "Cindercast · Download Backup"
+            CompanionMode.BACKUP_UPLOAD -> "Cindercast · Send Backup to TV"
+        }
+        val subtitle = if (mode == CompanionMode.BACKUP_DOWNLOAD) {
+            "Enter the 6-digit pairing code shown on your TV to download your encrypted .cindercast backup file to this device."
+        } else {
+            "Enter the 6-digit pairing code shown on your TV. Use this page only on a trusted home Wi-Fi network; submitted values are encrypted on your TV."
+        }
+        val buttonLabel = if (mode == CompanionMode.BACKUP_DOWNLOAD) "Download encrypted backup" else "Save to TV"
         return """
             <!doctype html>
             <html lang="en">
@@ -551,12 +742,12 @@ class CompanionServer(
             <body>
               <div class="card">
                 <h1>$heading</h1>
-                <p>Enter the 6-digit pairing code shown on your TV. Use this page only on a trusted home Wi-Fi network; submitted values are encrypted on your TV.</p>
+                <p>$subtitle</p>
                 <form method="POST" action="/submit">
                   <label for="pairingCode">6-Digit Pairing Code</label>
                   <input id="pairingCode" name="pairingCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="000000" autocomplete="off" />
                   $fieldsHtml
-                  <button type="submit">Save to TV</button>
+                  <button type="submit">$buttonLabel</button>
                 </form>
               </div>
             </body>
@@ -595,13 +786,31 @@ class CompanionServer(
         const val DEFAULT_PORT = 8080
         const val MAX_HEADER_BYTES = 8 * 1024
         const val MAX_BODY_BYTES = 16 * 1024
+        const val MAX_BACKUP_UPLOAD_BYTES = 16 * 1024 * 1024
+        const val MIN_BACKUP_BYTES = 25
         const val SOCKET_TIMEOUT_MS = 5_000
+        const val BACKUP_SOCKET_TIMEOUT_MS = 30_000
         const val MAX_FAILED_ATTEMPTS = 5
         const val MAX_TOTAL_FAILURES = 15
         const val LOCKOUT_MILLIS = 60_000L
         private const val MAX_WORKERS = 4
         const val PORT_BUSY_MESSAGE = "Port 8080 is busy on this device; enter details using the remote."
         private val TMDB_KEY_REGEX = Regex("^[A-Za-z0-9._-]{16,512}$")
+        private val BACKUP_MAGIC_V1 = "CCBK1".toByteArray(Charsets.US_ASCII)
+        private val BACKUP_MAGIC_V2 = "CCBK2".toByteArray(Charsets.US_ASCII)
+
+        internal fun isValidBackupMagic(bytes: ByteArray): Boolean {
+            if (bytes.size < MIN_BACKUP_BYTES) return false
+            val prefix = bytes.copyOfRange(0, 5)
+            return prefix.contentEquals(BACKUP_MAGIC_V1) || prefix.contentEquals(BACKUP_MAGIC_V2)
+        }
+
+        internal fun sanitizeBackupFilename(raw: String): String {
+            val base = File(raw.trim().replace('\\', '/')).name
+            val cleaned = base.replace(Regex("[^A-Za-z0-9._-]"), "_").trimStart('.')
+                .ifEmpty { "cindercast-backup.cindercast" }
+            return if (cleaned.endsWith(".cindercast", ignoreCase = true)) cleaned else "$cleaned.cindercast"
+        }
 
         private val random = SecureRandom()
 

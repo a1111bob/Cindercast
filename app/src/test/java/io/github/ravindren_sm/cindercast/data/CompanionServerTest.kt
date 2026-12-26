@@ -314,6 +314,109 @@ class CompanionServerTest {
     }
 
     @Test
+    fun `BACKUP_UPLOAD authenticates pairing code, validates magic and size, and delivers bytes`() {
+        var uploadedName: String? = null
+        var uploadedBytes: ByteArray? = null
+        val s = CompanionServer(
+            mode = CompanionMode.BACKUP_UPLOAD,
+            port = 0,
+            initialPairingCode = "654321",
+            onBackupUploaded = { name, bytes ->
+                uploadedName = name
+                uploadedBytes = bytes
+                Result.success(Unit)
+            },
+        ).also { server = it }
+        s.start()
+        val baseUrl = "http://127.0.0.1:${s.actualPort}"
+
+        // GET / serves upload form with file picker and 6-digit pairing input.
+        val html = client.newCall(Request.Builder().url("$baseUrl/").get().build()).execute().use { resp ->
+            assertEquals(200, resp.code)
+            resp.body!!.string()
+        }
+        assertTrue(html.contains("type=\"file\""))
+        assertTrue(html.contains("X-Pairing-Code"))
+
+        val validPayload = "CCBK2".toByteArray(Charsets.US_ASCII) + ByteArray(64) { it.toByte() }
+
+        // Wrong pairing code is rejected with 403 before accepting upload.
+        val wrongCode = client.newCall(
+            Request.Builder().url("$baseUrl/submit")
+                .header("X-Pairing-Code", "000000")
+                .header("X-Backup-Name", "household.cindercast")
+                .post(validPayload.toRequestBody("application/octet-stream".toMediaType()))
+                .build(),
+        ).execute()
+        assertEquals(403, wrongCode.code)
+        assertEquals(null, uploadedBytes)
+
+        // Invalid magic header is rejected with 422.
+        val badMagic = client.newCall(
+            Request.Builder().url("$baseUrl/submit")
+                .header("X-Pairing-Code", "654321")
+                .header("X-Backup-Name", "fake.cindercast")
+                .post("NOT_A_CINDERCAST_BACKUP_FILE_DATA".toByteArray().toRequestBody("application/octet-stream".toMediaType()))
+                .build(),
+        ).execute()
+        assertEquals(422, badMagic.code)
+        assertEquals(null, uploadedBytes)
+
+        // Oversized Content-Length (> 16 MB) is rejected with 413.
+        Socket("127.0.0.1", s.actualPort).use { raw ->
+            raw.soTimeout = 3_000
+            val req = "POST /submit HTTP/1.1\r\nHost: 127.0.0.1:${s.actualPort}\r\nX-Pairing-Code: 654321\r\nContent-Length: ${CompanionServer.MAX_BACKUP_UPLOAD_BYTES + 1}\r\n\r\n"
+            raw.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
+            raw.getOutputStream().flush()
+            val statusLine = raw.getInputStream().bufferedReader().readLine().orEmpty()
+            assertTrue("Expected 413, got: $statusLine", statusLine.contains("413"))
+        }
+
+        // Valid upload succeeds, sanitizes path traversal, delivers exact bytes, and stops accepting.
+        val ok = client.newCall(
+            Request.Builder().url("$baseUrl/submit")
+                .header("X-Pairing-Code", "654321")
+                .header("X-Backup-Name", "../../my backup.cindercast")
+                .post(validPayload.toRequestBody("application/octet-stream".toMediaType()))
+                .build(),
+        ).execute()
+        assertEquals(200, ok.code)
+        assertEquals("my_backup.cindercast", uploadedName)
+        assertTrue(validPayload.contentEquals(uploadedBytes))
+    }
+
+    @Test
+    fun `BACKUP_DOWNLOAD requires pairing code and serves attachment bytes`() {
+        val sample = "CCBK2".toByteArray(Charsets.US_ASCII) + ByteArray(40) { (it + 7).toByte() }
+        val s = CompanionServer(
+            mode = CompanionMode.BACKUP_DOWNLOAD,
+            port = 0,
+            initialPairingCode = "891234",
+            backupDownloadProvider = { "export-2026.cindercast" to sample },
+        ).also { server = it }
+        s.start()
+        val baseUrl = "http://127.0.0.1:${s.actualPort}"
+
+        val wrong = client.newCall(
+            Request.Builder().url("$baseUrl/submit")
+                .post(FormBody.Builder().add("pairingCode", "000000").build())
+                .build(),
+        ).execute()
+        assertEquals(403, wrong.code)
+
+        client.newCall(
+            Request.Builder().url("$baseUrl/submit")
+                .post(FormBody.Builder().add("pairingCode", "891234").build())
+                .build(),
+        ).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertEquals("attachment; filename=\"export-2026.cindercast\"", resp.header("Content-Disposition"))
+            assertEquals("nosniff", resp.header("X-Content-Type-Options"))
+            assertTrue(sample.contentEquals(resp.body!!.bytes()))
+        }
+    }
+
+    @Test
     fun `discoverLanIpv4 never returns loopback`() {
         val ip = CompanionServer.discoverLanIpv4()
         if (ip != null) {
