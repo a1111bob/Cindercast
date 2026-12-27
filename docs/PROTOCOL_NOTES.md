@@ -1,7 +1,6 @@
 # Stalker protocol notes (clean-room research)
 
-Behavior observed in public open-source clients, read 2026-11-21 for reference only (CLAUDE.md
-rule 11). No code was copied. Sources:
+Behavior observed in public open-source clients, read 2026-11-21 for reference only. No code was copied. Sources:
 - Kodi `pvr.stalker`, branch Omega: https://github.com/kodi-pvr/pvr.stalker
   (`src/stalker/SAPI.cpp`, `HTTPSocket.cpp`, `ChannelManager.cpp`, `SessionManager.cpp`,
   `CWatchdog.cpp`, `src/StalkerInstance.cpp`, `lib/libstalkerclient/*.c`)

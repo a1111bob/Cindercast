@@ -42,6 +42,10 @@ scripts/stream_403
 scripts/stream_slow
 scripts/stream_down
 
+# Local tooling
+.claude/
+.agents/
+
 # Build output
 build/
 .gradle/

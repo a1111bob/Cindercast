@@ -7,7 +7,7 @@
 #   mode: live | vod-catalog (4e, no playback) | vod-movie | vod-episode (4f, play + seek check)
 #         | keepalive (4g, ~8.5 min, no playback)
 #
-# How secrets stay out of sight (CLAUDE.md rules 3 and 10):
+# How secrets stay out of sight (CONTRIBUTING.md rules):
 # - PORTAL_URL and EMU_MAC are read from the local secrets file by Python (not the shell),
 #   serialized to JSON on stdout, and piped through `adb shell run-as` into the app's files.
 # - No value appears in any command line, temp file, or output. Only names are printed.

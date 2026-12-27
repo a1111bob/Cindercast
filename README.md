@@ -12,7 +12,9 @@
   <a href="https://github.com/ravindren-sm/Cindercast/actions/workflows/ci.yml">
     <img src="https://github.com/ravindren-sm/Cindercast/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </a>
-  <img src="https://img.shields.io/badge/version-0.2.0-orange" alt="Version 0.2.0" />
+  <a href="https://github.com/ravindren-sm/Cindercast/releases/latest">
+    <img src="https://img.shields.io/github/v/release/ravindren-sm/Cindercast?color=orange" alt="Latest release" />
+  </a>
   <img src="https://img.shields.io/badge/platform-Fire%20TV%20%7C%20Android%20TV-blue" alt="Platform: Fire TV | Android TV" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT" />
@@ -72,11 +74,11 @@ See [docs/INSTALL_ON_FIRE_TV.md](docs/INSTALL_ON_FIRE_TV.md) for detailed setup 
 
 ## Build from Source
 
-Requires Android SDK 35 and JDK 17+.
+Requires Android SDK 37 (`compileSdk 37`) and JDK 17+.
 
 ```bash
 # Run unit tests and build the debug APK
-./gradlew :app:testDebugUnitTest :app:assembleDebug
+./gradlew :provider:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
 For testing on an Android TV emulator against a local portal (such as `scripts/fake_portal.py`), pass `-Pemulator=true`:
@@ -99,10 +101,11 @@ Read more in [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Project Layout
 
-- `app/` — Kotlin + Jetpack Compose for TV application, Media3/ExoPlayer playback, Room cache, and Stalker/Ministra API client.
+- `provider/` — Pure Kotlin Stalker/Ministra protocol client (no Android dependencies).
+- `app/` — Kotlin + Jetpack Compose for TV application, Media3/ExoPlayer playback, and Room database.
 - `branding/` — App icon and banner assets.
-- `docs/` — Installation guide, privacy policy, and screenshots.
-- `scripts/` — Local test portal (`fake_portal.py`) and secret-scanning utilities.
+- `docs/` — Installation guide, privacy policy, device notes, and screenshots.
+- `scripts/` — Release build, secret scanner, local test portal (`fake_portal.py`), and Fire TV ADB helper (`ftv.py`).
 
 ---
 

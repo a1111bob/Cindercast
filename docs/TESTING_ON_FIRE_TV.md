@@ -2,9 +2,7 @@
 
 How Cindercast is installed, driven and measured on a real Fire TV over ADB, and the gotchas learned doing it (2026-11-20
 to 2026-11-23, Fire TV Stick 4K Plus, Fire OS 8 on Android 11). It is written for people working on the app and for coding
-agents that test it. The tool is `.claude/skills/firetv-drive/scripts/ftv.py`; its short guide is the skill's
-[SKILL.md](../.claude/skills/firetv-drive/SKILL.md). The journeys and crawl plan are in [UX_TEST_PLAN.md](UX_TEST_PLAN.md);
-run logs are in [ux-runs/](ux-runs/).
+agents that test it. The tool is `scripts/ftv.py`.
 
 The idea: treat the TV as a test rig with an API. After every remote key, read **where focus landed** from the UI tree
 instead of guessing from a screenshot. Screenshots are only for what the tree cannot show (clipping, overlap, images).
@@ -184,7 +182,6 @@ Always remove the file at the end of the run and restart the app, so the TV is l
 2. Start the log capture; wake the stick if needed; launch; wait; `fg`.
 3. For each journey: one key at a time near any Select; `focus` before Select; timings from the log.
 4. `crawl` each new screen with `--exclude nav-`.
-5. Write the run log (template: `.claude/skills/firetv-drive/templates/journey.md`; examples in `ux-runs/`): result per charter, findings with severity, what was fixed,
-   what is not verified.
+5. Record the run results: result per charter, findings with severity, what was fixed, and what is not verified.
 6. Clean up: `am force-stop` the app, stop and scan the capture, delete captures and screenshots, sleep the stick if it
    was asleep.

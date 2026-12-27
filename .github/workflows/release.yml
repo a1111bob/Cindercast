@@ -12,7 +12,7 @@ permissions:
   contents: write
 
 jobs:
-  # Releases can also be built, signed and published from the owner's Mac (docs/RELEASE_PLAN.md); without the key here there is nothing to do.
+  # Releases can also be built, signed and published from the owner's Mac; without the key here there is nothing to do.
   signing:
     runs-on: ubuntu-latest
     outputs:

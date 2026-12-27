@@ -22,10 +22,8 @@ Release builds are signed with the maintainer's key, which is not in the repo: y
 |---|---|
 | `provider/` | Pure Kotlin Stalker client: handshake, channels, VOD, guides, link creation. No Android dependencies; unit tested. |
 | `app/` | The Fire TV app: Jetpack Compose for TV, Media3 ExoPlayer, Room. Debug-only tools live in `app/src/debug`. |
-| `probe/` | A small command-line protocol probe (needs a real portal; see `docs/`). |
-| `prototype/` | The React design prototype the UI was ported from. |
-| `docs/` | Plans, milestones, protocol notes, the testing guide, run logs. |
-| `scripts/` | Release build, secret scan, a fake portal, helpers. |
+| `docs/` | Installation guide, privacy policy, protocol notes, testing guide, screenshots. |
+| `scripts/` | Release build, secret scan, fake portal, and Fire TV ADB helper (`ftv.py`). |
 
 ## Working without a provider
 
@@ -36,7 +34,7 @@ installed side by side (`./gradlew :app:assembleDebug -PcheckSuffix=true`) has i
 ## Testing on a real Fire TV
 
 [docs/TESTING_ON_FIRE_TV.md](docs/TESTING_ON_FIRE_TV.md) describes driving the stick from a computer over ADB with
-`.claude/skills/firetv-drive/scripts/ftv.py`: read where focus is after each key, time things from the redacted log, and the
+`scripts/ftv.py`: read where focus is after each key, time things from the redacted log, and the
 gotchas learned (screensaver, launch timing, never chaining Select after moves, zsh quoting). Screenshots are blocked in the app
 (`FLAG_SECURE`); debug builds have a test-only switch described there.
 
@@ -51,7 +49,7 @@ gotchas learned (screensaver, launch timing, never chaining Select after moves, 
 4. **Clean room:** do not decompile or copy code from proprietary IPTV apps. Use public protocol behaviour and open-source clients
    for reference only, without copying their code.
 5. **D-pad first:** every screen must work with arrows, Select and Back, with reliable focus. Compose sizes are written as dp where
-   1 dp equals 1 pixel of a 1920-pixel canvas (`OpenStreamTheme` maps it), so use the prototype's pixel values.
+   1 dp equals 1 pixel of a 1920-pixel canvas (`CindercastTheme` maps it), so use 1920x1080 canvas dp values.
 6. **Comments:** generous, impersonal, saying why. Put logic in plain Kotlin where possible and unit test it.
 7. **Keep the app light:** the target stick has a 32-bit userland and little memory; avoid big bitmaps and unbounded lists.
 
@@ -61,5 +59,4 @@ gotchas learned (screensaver, launch timing, never chaining Select after moves, 
 2. Make the change with tests; run `./gradlew :provider:test :app:testDebugUnitTest :app:assembleDebug`.
 3. Open a pull request to `main` describing what and why, and what you tried on a device if you could. CI must pass.
 
-Bug reports: open an issue and describe the steps and your Fire OS version, with no portal details. Ideas and the current to-do list:
-[docs/TODO.md](docs/TODO.md).
+Bug reports: open an issue and describe the steps and your Fire OS version, with no portal details.
