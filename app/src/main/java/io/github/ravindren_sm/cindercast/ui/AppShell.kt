@@ -2383,7 +2383,7 @@ fun AppShell(
         androidx.compose.runtime.withFrameNanos { }   // let the new screen compose and attach
         // Movies, Shows and Live TV open on the category or group being shown (Sports can open them on any category).
         fun browseTarget() = when (stack.current.route) {
-            Route.MOVIES -> categoryFocusId(moviesState.selected); Route.SHOWS -> categoryFocusId(showsState.selected)
+            Route.MOVIES -> moviesState.selectedRailFocusId(); Route.SHOWS -> showsState.selectedRailFocusId()
             Route.LIVE_TV -> genreFocusId(liveState.selected); else -> null
         }
         val browseFocus = browseTarget()
