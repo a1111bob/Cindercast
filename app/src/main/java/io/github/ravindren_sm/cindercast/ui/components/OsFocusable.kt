@@ -84,6 +84,8 @@ fun OsFocusable(
     val shape = if (variant == FocusVariant.TAB) TabShape else DefaultShape
     val focusRingColor = Tokens.FocusRing
     val focusRingStroke = remember(focusRingColor) { BorderStroke(FocusStyle.RingWidth, focusRingColor) }
+    // Subtle hairline edge on resting cards creates clean tvOS-style separation on dark canvases (API 25+ friendly).
+    val restingCardStroke = remember { BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)) }
     val background = when {
         focused -> Tokens.Surface3
         variant == FocusVariant.ROW || variant == FocusVariant.CARD -> Tokens.Surface1
@@ -113,7 +115,13 @@ fun OsFocusable(
                 } else Modifier,
             )
             .background(background, shape)
-            .then(if (focused) Modifier.border(focusRingStroke, shape) else Modifier)
+            .then(
+                when {
+                    focused -> Modifier.border(focusRingStroke, shape)
+                    variant == FocusVariant.CARD -> Modifier.border(restingCardStroke, shape)
+                    else -> Modifier
+                },
+            )
             .clickable(interactionSource = interactionSource, indication = null, role = if (variant == FocusVariant.TAB) Role.Tab else Role.Button, onClick = onSelect),
     ) { content(focused) }
 }

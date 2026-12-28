@@ -1142,22 +1142,15 @@ fun AppShell(
                 false
             },
     ) {
-    androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
-        if (usesLeftRail && !isFullScreenRoute) {
-            LeftNavRail(
-                activeTab = topTab,
-                layout = appearance.navLayout,
-                clockWeatherPlacement = appearance.clockWeatherPlacement,
-                weather = weather,
-                memory = memory,
-                onSelectTab = { tab ->
-                    if (tab == Route.SETTINGS && isKids) withPin("Enter the PIN to open Settings") { stack = stack.resetToTab(tab) }
-                    else stack = stack.resetToTab(tab)
-                },
-                tabs = KidsRoutes.tabs(isKids),
-            )
+    var railExpanded by remember { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+        val permanentExpanded = usesLeftRail && !isFullScreenRoute && appearance.navLayout == NavLayout.LEFT_RAIL_EXPANDED
+        val contentStartPad = when {
+            !usesLeftRail || isFullScreenRoute -> 0.dp
+            permanentExpanded -> 256.dp
+            else -> 88.dp
         }
-    Column(Modifier.weight(1f).fillMaxHeight()) {
+    Column(Modifier.fillMaxSize().padding(start = contentStartPad)) {
         if (stack.current.route == Route.SETUP) {
             SetupScreen(
                 store = store,
@@ -2055,7 +2048,7 @@ fun AppShell(
                         .padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
                 )
             }
-            if (usesLeftRail && appearance.clockWeatherPlacement == ClockWeatherPlacement.TOP_RIGHT && !isFullScreenRoute && stack.current.route != Route.LIVE_TV && !(stack.current.route in MINI_PLAYER_ROUTES && miniPlayer.isActive)) {
+            if (usesLeftRail && appearance.clockWeatherPlacement == ClockWeatherPlacement.TOP_RIGHT && !isFullScreenRoute && stack.current.route != Route.LIVE_TV && stack.current.route != Route.SEARCH && !(stack.current.route in MINI_PLAYER_ROUTES && miniPlayer.isActive)) {
                 ClockWeatherTopRight(
                     weather = weather,
                     modifier = Modifier
@@ -2085,6 +2078,25 @@ fun AppShell(
                 }
             }
         }
+    }
+    if (usesLeftRail && !isFullScreenRoute) {
+        if (railExpanded && appearance.navLayout != NavLayout.LEFT_RAIL_EXPANDED) {
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(Tokens.BgCanvas.copy(alpha = 0.50f)))
+        }
+        LeftNavRail(
+            activeTab = topTab,
+            layout = appearance.navLayout,
+            clockWeatherPlacement = appearance.clockWeatherPlacement,
+            weather = weather,
+            memory = memory,
+            onSelectTab = { tab ->
+                val next = if (tab == Route.HOME) NavStack.start(Route.HOME) else stack.enterTab(tab)
+                if (tab == Route.SETTINGS && isKids) withPin("Enter the PIN to open Settings") { stack = next }
+                else stack = next
+            },
+            tabs = KidsRoutes.tabs(isKids),
+            onExpandedChange = { railExpanded = it },
+        )
     }
     }
     if (ambientIdle && stack.current.route == Route.HOME) {
@@ -2393,6 +2405,7 @@ fun AppShell(
         if (stack.restoreFocusId == null && stack.current.route.isTab && stack.current.route != Route.HOME) {
             var tries = 0
             while (tries++ < 40) {
+                if (stack.current.route == Route.FAVORITES && memory.tryFocusFirst(*FAVORITES_INITIAL_IDS) != null) return@LaunchedEffect
                 val target = browseTarget() ?: initialFocusId(stack.current.route)
                 if (memory.tryFocus(target)) return@LaunchedEffect
                 delay(200)

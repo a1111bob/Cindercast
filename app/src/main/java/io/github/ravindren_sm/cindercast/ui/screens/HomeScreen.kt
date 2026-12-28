@@ -282,8 +282,8 @@ fun HomeScreen(
             ),
     ) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Spacing.SafeHorizontal, vertical = Spacing.S2),
-            verticalArrangement = Arrangement.spacedBy(Spacing.S3),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = Spacing.SafeHorizontal, end = Spacing.SafeHorizontal, top = Spacing.S3, bottom = Spacing.S2),
+            verticalArrangement = Arrangement.spacedBy(Spacing.S2),
         ) {
             if (homeLayout == HomeLayout.MANTLE_SPOTLIGHT) {
                 HomeSpotlightHeader(spotlight = spotlight)
@@ -291,8 +291,9 @@ fun HomeScreen(
             if (!continueTiles.isNullOrEmpty()) {
                 Text("Continue watching", style = Tokens.TitleMedium, color = Tokens.TextPrimary)
                 TileRow(
-                    continueTiles, ::continueFocusId, 220.dp, portalUrl, memory, onResume, ::open,
+                    continueTiles, ::continueFocusId, 168.dp, portalUrl, memory, onResume, ::open,
                     onFocusTile = { t -> focusedSpotlight = t.toSpotlight(portalUrl) },
+                    reserveSubtitle = true,
                 )
             } else if (empty && continueTiles != null) {
                 Text("Welcome to Cindercast", style = Tokens.TitleLarge, color = Tokens.TextPrimary)
@@ -329,8 +330,9 @@ fun HomeScreen(
             if (recentTiles.isNotEmpty()) {
                 Text("Recently watched", style = Tokens.TitleMedium, color = Tokens.TextPrimary)
                 TileRow(
-                    recentTiles, ::recentFocusId, 170.dp, portalUrl, memory, onResume, ::open,
+                    recentTiles, ::recentFocusId, 168.dp, portalUrl, memory, onResume, ::open,
                     onFocusTile = { t -> focusedSpotlight = t.toSpotlight(portalUrl) },
+                    reserveSubtitle = false,
                 )
             }
             if (favGroups.isNotEmpty()) {
@@ -681,6 +683,7 @@ private fun TileRow(
     tiles: List<ContinueTile>, idOf: (Int) -> String, width: androidx.compose.ui.unit.Dp, portalUrl: String, memory: FocusMemory,
     onSelect: (ContinueTile) -> Unit, onMenu: (ContinueTile, String) -> Unit,
     onFocusTile: (ContinueTile) -> Unit = {},
+    reserveSubtitle: Boolean = false,
 ) {
     LazyRow(modifier = Modifier.keepHorizontalFocus(memory, idOf(0)), horizontalArrangement = Arrangement.spacedBy(Spacing.S3), contentPadding = Spacing.CardRow) {
         itemsIndexed(tiles, key = { _, t -> t.resumeKey }, contentType = { _, _ -> "continue" }) { i, tile ->
@@ -739,10 +742,26 @@ private fun TileRow(
                             }
                         }
                     }
-                    Column(Modifier.padding(Spacing.S1)) {
-                        Text(displayTitle, style = Tokens.Body, color = Tokens.TextPrimary, maxLines = 1)
-                        tile.subtitle?.let { Text(PortalText.decodeEntities(it), style = Tokens.Body, color = Tokens.TextSecondary, maxLines = 1) }
-                        tile.timeLeft?.let { Text(it, style = Tokens.Body, color = if (isLive || tile.completed) Tokens.StatusSuccess else Tokens.AccentPrimary, maxLines = 1) }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(if (reserveSubtitle) 118.dp else 84.dp)
+                            .padding(horizontal = Spacing.S1, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(displayTitle, style = Tokens.Body, color = Tokens.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (reserveSubtitle) {
+                            Text(
+                                tile.subtitle?.let(PortalText::decodeEntities).orEmpty(),
+                                style = Tokens.Body,
+                                color = Tokens.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else if (tile.subtitle != null) {
+                            Text(PortalText.decodeEntities(tile.subtitle), style = Tokens.Body, color = Tokens.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        tile.timeLeft?.let { Text(it, style = Tokens.Body, color = if (isLive || tile.completed) Tokens.StatusSuccess else Tokens.AccentPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                 }
             }

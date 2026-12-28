@@ -106,7 +106,7 @@ class SearchNavigationUiTest {
         rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)   // typing has ended
         assertEquals(SEARCH_INPUT_ID, press(Key.DirectionUp))
         press(Key.DirectionCenter)
-        assertEquals("search-filter-language", press(Key.DirectionUp))
+        assertEquals("search-filter-sort", press(Key.DirectionUp))
         assertEquals("ab", state.query)
     }
 

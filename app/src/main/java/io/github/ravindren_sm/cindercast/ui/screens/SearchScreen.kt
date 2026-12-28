@@ -178,7 +178,7 @@ fun SearchScreen(
         val upTarget = when {
             f.isActive && saved != f -> "search-filter-save"
             saved != null && saved != f -> "search-filter-usedefault"
-            else -> "search-filter-language"
+            else -> "search-filter-sort"
         }
         OsTextField(
             id = SEARCH_INPUT_ID, memory = memory, value = state.query, onValueChange = { state.query = it }, upId = upTarget,
@@ -230,7 +230,7 @@ fun SearchScreen(
         val related = typed.length >= SearchRanking.MIN_QUERY && answered.isNotEmpty() && (typed.startsWith(answered, ignoreCase = true) || answered.startsWith(typed, ignoreCase = true))
         val shown = if (related) (phase as? SearchPhase.Done)?.results ?: state.shown else (phase as? SearchPhase.Done)?.results?.takeIf { typed.length < SearchRanking.MIN_QUERY }
         when (phase) {
-            SearchPhase.Idle -> if (shown == null) Text(
+            SearchPhase.Idle -> if (shown == null && !(state.query.isBlank() && state.suggestions.isNotEmpty())) Text(
                 if (connected) "Type at least two letters." else "Waiting for the portal connection…",
                 style = Tokens.Body, color = Tokens.TextSecondary,
             )

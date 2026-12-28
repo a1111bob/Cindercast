@@ -3,8 +3,13 @@ package io.github.ravindren_sm.cindercast.ui.components
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +36,8 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import io.github.ravindren_sm.cindercast.data.ClockWeatherPlacement
@@ -63,9 +70,11 @@ fun LeftNavRail(
     onSelectTab: (Route) -> Unit,
     modifier: Modifier = Modifier,
     tabs: List<Route> = Route.TABS,
+    onExpandedChange: (Boolean) -> Unit = {},
 ) {
     var railHasFocus by remember { mutableStateOf(false) }
     val expanded = layout == NavLayout.LEFT_RAIL_EXPANDED || railHasFocus
+    LaunchedEffect(expanded) { onExpandedChange(expanded) }
     val railWidth by animateDpAsState(
         targetValue = if (expanded) 256.dp else 88.dp,
         animationSpec = tween(durationMillis = 180, easing = RailEasing),
@@ -79,7 +88,16 @@ fun LeftNavRail(
             .testTag(LEFT_NAV_RAIL_TAG)
             .width(railWidth)
             .fillMaxHeight()
-            .background(Tokens.Surface1)
+            .background(Tokens.Surface1.copy(alpha = 0.94f))
+            // Subtle right-edge hairline gives the rail calm glass separation without API 31+ blur cost.
+            .drawBehind {
+                drawLine(
+                    color = Color.White.copy(alpha = 0.08f),
+                    start = Offset(size.width, 0f),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = 1f,
+                )
+            }
             .clipToBounds()
             .onFocusChanged { railHasFocus = it.hasFocus }
             .focusProperties {
@@ -124,9 +142,11 @@ fun LeftNavRail(
                     memory = memory,
                     variant = FocusVariant.TAB,
                     onSelect = { onSelectTab(tab) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = tab.label },
                 ) { focused ->
-                    val pillBg = if (isActive && !focused) Tokens.Surface2 else androidx.compose.ui.graphics.Color.Transparent
+                    val pillBg = if (isActive && !focused) Tokens.Surface2.copy(alpha = 0.85f) else Color.Transparent
                     val iconTint = when {
                         isActive -> Tokens.AccentPrimary
                         focused -> Tokens.TextPrimary
@@ -142,7 +162,7 @@ fun LeftNavRail(
                         horizontalArrangement = if (expanded) Arrangement.spacedBy(Spacing.S2) else Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OsNavIcon(route = tab, tint = iconTint, size = 30.dp)
+                        OsNavIcon(route = tab, tint = iconTint, size = 30.dp, filled = isActive)
                         if (expanded) {
                             Text(
                                 text = tab.label,
@@ -220,7 +240,8 @@ fun ClockWeatherTopRight(weather: WeatherSnapshot?, modifier: Modifier = Modifie
     val timeText = rememberFormattedTime()
     Row(
         modifier = modifier
-            .background(Tokens.BgCanvas.copy(alpha = 0.72f), RoundedCornerShape(Radii.Md))
+            .background(Tokens.BgCanvas.copy(alpha = 0.76f), RoundedCornerShape(Radii.Md))
+            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)), RoundedCornerShape(Radii.Md))
             .padding(horizontal = Spacing.S2, vertical = Spacing.S1),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.S3),
