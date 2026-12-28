@@ -19,6 +19,7 @@
         <domain includeSubdomains="false">datasets.imdbws.com</domain>
         <domain includeSubdomains="false">api.open-meteo.com</domain>
         <domain includeSubdomains="false">geocoding-api.open-meteo.com</domain>
+        <domain includeSubdomains="false">api.zippopotam.us</domain>
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

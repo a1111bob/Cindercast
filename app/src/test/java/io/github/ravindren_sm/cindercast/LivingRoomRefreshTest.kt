@@ -192,6 +192,13 @@ class LivingRoomRefreshTest {
         assertEquals(61, snap?.feelsLike)
         assertEquals(WeatherCondition.PARTLY_CLOUDY, snap?.condition)
         assertEquals("64°", snap?.tempLabel)
+
+        val zipGeo = WeatherLogic.parseZippopotamJson(
+            """{"post code":"97229","places":[{"place name":"Portland","longitude":"-122.8276","latitude":"45.5483","state":"Oregon"}]}""",
+        )
+        assertEquals("Portland, Oregon", zipGeo?.label)
+        assertEquals(true, WeatherLogic.isUsZipCode("97229"))
+        assertEquals(false, WeatherLogic.isUsZipCode("Portland"))
     }
 
     @Test fun `LeftNavRail expands on focus, shows bottom weather, and receives Left from horizontal row`() {

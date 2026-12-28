@@ -74,6 +74,22 @@ object WeatherLogic {
         null
     }
 
+    fun parseZippopotamJson(jsonText: String): GeoLocation? = try {
+        val root = json.parseToJsonElement(jsonText) as? JsonObject ?: return null
+        val first = (root["places"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
+        val name = (first["place name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val region = (first["state"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val lat = (first["latitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: return null
+        val lon = (first["longitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: return null
+        GeoLocation(name = name, region = region, latitude = lat, longitude = lon)
+    } catch (_: Exception) {
+        null
+    }
+
+    fun isUsZipCode(query: String): Boolean = US_ZIP_REGEX.matches(query.trim())
+
+    private val US_ZIP_REGEX = Regex("^\\d{5}$")
+
     fun parseForecastJson(
         jsonText: String,
         locationLabel: String,
@@ -130,13 +146,20 @@ class WeatherService(
         val normalized = query.trim().lowercase()
         val snap = cachedSnapshot ?: return null
         if (normalized.isEmpty()) return null
+        if (prefs.getInt(KEY_GEO_VERSION, 0) != GEO_VERSION) return null
         return snap.takeIf { cachedQuery == normalized && it.fahrenheit == fahrenheit }
     }
 
-    /** Blocking: call off the main thread. Resolves a city/ZIP name using Open-Meteo Geocoding API. */
+    /** Blocking: call off the main thread. Resolves a city/ZIP name (US 5-digit ZIPs via Zippopotam.us, else Open-Meteo). */
     fun resolveLocation(query: String): GeoLocation? {
         val q = query.trim()
         if (q.isEmpty()) return null
+        // Open-Meteo's geocoder misses unincorporated US ZIP codes (e.g. 97229) and can match an unrelated country (e.g. Martinique).
+        if (WeatherLogic.isUsZipCode(q)) {
+            fetchString("https://api.zippopotam.us/us/$q")?.let { body ->
+                WeatherLogic.parseZippopotamJson(body)?.let { return it }
+            }
+        }
         val encoded = URLEncoder.encode(q, "UTF-8")
         val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=en&format=json"
         val body = fetchString(url) ?: return null
@@ -155,7 +178,8 @@ class WeatherService(
         }
 
         val savedGeoQuery = prefs.getString(KEY_GEO_QUERY, "").orEmpty()
-        val geo = if (savedGeoQuery == normalized && prefs.contains(KEY_GEO_LAT) && prefs.contains(KEY_GEO_LON)) {
+        val geoVersion = prefs.getInt(KEY_GEO_VERSION, 0)
+        val geo = if (geoVersion == GEO_VERSION && savedGeoQuery == normalized && prefs.contains(KEY_GEO_LAT) && prefs.contains(KEY_GEO_LON)) {
             GeoLocation(
                 name = prefs.getString(KEY_GEO_NAME, q).orEmpty().ifBlank { q },
                 region = prefs.getString(KEY_GEO_REGION, null),
@@ -165,6 +189,7 @@ class WeatherService(
         } else {
             resolveLocation(q)?.also { loc ->
                 prefs.edit()
+                    .putInt(KEY_GEO_VERSION, GEO_VERSION)
                     .putString(KEY_GEO_QUERY, normalized)
                     .putString(KEY_GEO_NAME, loc.name)
                     .putString(KEY_GEO_REGION, loc.region)
@@ -246,6 +271,8 @@ class WeatherService(
         private const val KEY_CONDITION = "condition"
         private const val KEY_COND_LABEL = "cond_label"
         private const val KEY_FETCHED_AT = "fetched_at"
+        private const val KEY_GEO_VERSION = "geo_version"
+        private const val GEO_VERSION = 2
         private const val KEY_GEO_QUERY = "geo_query"
         private const val KEY_GEO_NAME = "geo_name"
         private const val KEY_GEO_REGION = "geo_region"
