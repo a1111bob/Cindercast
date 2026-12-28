@@ -46,6 +46,74 @@ class StreamingFoldersTest {
         assertEquals("HINDI DUB | KIDS MOVIES", StreamingService.KIDS.shortTitle("HINDI DUB | KIDS MOVIES"))
     }
 
+    @Test fun recognisesPrimeHotstarZee5SonyLivAndCrunchyroll() {
+        // Prime (including separator-bounded bare PRIME, PRIME VIDEO, AMAZON PRIME) and false positives.
+        assertEquals(StreamingService.PRIME, StreamingService.of("PRIME | HINDI MOVIES"))
+        assertEquals(StreamingService.PRIME, StreamingService.of("PRIME-ACTION"))
+        assertEquals(StreamingService.PRIME, StreamingService.of("4K | PRIME | HINDI MOVIES"))
+        assertEquals(StreamingService.PRIME, StreamingService.of("HINDI MOVIES | PRIME"))
+        assertEquals(StreamingService.PRIME, StreamingService.of("PRIME VIDEO | ENGLISH MOVIES"))
+        assertEquals(StreamingService.PRIME, StreamingService.of("PRIME VIDEO MOVIES"))
+        assertEquals(StreamingService.PRIME, StreamingService.of("AMAZON PRIME | MOVIES"))
+        assertEquals(StreamingService.PRIME, StreamingService.of("AMAZON PRIME VIDEO - SERIES"))
+        assertEquals(StreamingService.PRIME, StreamingService.of("PRIME"))
+        assertEquals("HINDI MOVIES", StreamingService.PRIME.shortTitle("PRIME | HINDI MOVIES"))
+        assertEquals("4K | HINDI MOVIES", StreamingService.PRIME.shortTitle("4K | PRIME | HINDI MOVIES"))
+        assertEquals("ENGLISH MOVIES", StreamingService.PRIME.shortTitle("PRIME VIDEO | ENGLISH MOVIES"))
+        assertEquals("MOVIES", StreamingService.PRIME.shortTitle("PRIME VIDEO MOVIES"))
+        assertEquals("SERIES", StreamingService.PRIME.shortTitle("AMAZON PRIME VIDEO - SERIES"))
+        assertEquals("PRIME", StreamingService.PRIME.shortTitle("PRIME"))
+        assertNull(StreamingService.of("PRIME TIME"))
+        assertNull(StreamingService.of("PRIME TIME | NEWS"))
+        assertNull(StreamingService.of("PRIME SUSPECT"))
+        assertNull(StreamingService.of("OPTIMUS PRIME"))
+        assertNull(StreamingService.of("SUBPRIME | MOVIES"))
+        assertNull(StreamingService.of("PRIMER"))
+
+        // Hotstar (including DISNEY+ HOTSTAR, without disturbing plain DISNEY+).
+        assertEquals(StreamingService.HOTSTAR, StreamingService.of("HOTSTAR | HINDI MOVIES"))
+        assertEquals(StreamingService.HOTSTAR, StreamingService.of("HOTSTAR SPECIALS"))
+        assertEquals(StreamingService.HOTSTAR, StreamingService.of("DISNEY+ HOTSTAR | TAMIL MOVIES"))
+        assertEquals(StreamingService.HOTSTAR, StreamingService.of("DISNEY PLUS HOTSTAR - SERIES"))
+        assertEquals(StreamingService.HOTSTAR, StreamingService.of("DISNEY+ HOTSTAR"))
+        assertEquals(StreamingService.DISNEY_PLUS, StreamingService.of("DISNEY+ | ENGLISH MOVIES"))
+        assertEquals("HINDI MOVIES", StreamingService.HOTSTAR.shortTitle("HOTSTAR | HINDI MOVIES"))
+        assertEquals("TAMIL MOVIES", StreamingService.HOTSTAR.shortTitle("DISNEY+ HOTSTAR | TAMIL MOVIES"))
+        assertEquals("DISNEY+ HOTSTAR", StreamingService.HOTSTAR.shortTitle("DISNEY+ HOTSTAR"))
+
+        // Zee5.
+        assertEquals(StreamingService.ZEE5, StreamingService.of("ZEE5 | HINDI MOVIES"))
+        assertEquals(StreamingService.ZEE5, StreamingService.of("ZEE 5 | TAMIL"))
+        assertEquals(StreamingService.ZEE5, StreamingService.of("zee5 originals"))
+        assertEquals("HINDI MOVIES", StreamingService.ZEE5.shortTitle("ZEE5 | HINDI MOVIES"))
+        assertNull(StreamingService.of("ZEE CINEMA"))
+        assertNull(StreamingService.of("ZEE50"))
+
+        // SonyLIV.
+        assertEquals(StreamingService.SONY_LIV, StreamingService.of("SONYLIV | HINDI MOVIES"))
+        assertEquals(StreamingService.SONY_LIV, StreamingService.of("SONY LIV | MALAYALAM"))
+        assertEquals(StreamingService.SONY_LIV, StreamingService.of("sonyliv originals"))
+        assertEquals("HINDI MOVIES", StreamingService.SONY_LIV.shortTitle("SONYLIV | HINDI MOVIES"))
+        assertEquals("MALAYALAM", StreamingService.SONY_LIV.shortTitle("SONY LIV | MALAYALAM"))
+        assertNull(StreamingService.of("SONY MAX"))
+        assertNull(StreamingService.of("SONY PICTURES"))
+        assertNull(StreamingService.of("SONYLIVING"))
+
+        // Crunchyroll.
+        assertEquals(StreamingService.CRUNCHYROLL, StreamingService.of("CRUNCHYROLL | ANIME"))
+        assertEquals(StreamingService.CRUNCHYROLL, StreamingService.of("crunchyroll | hindi dub"))
+        assertEquals("ANIME", StreamingService.CRUNCHYROLL.shortTitle("CRUNCHYROLL | ANIME"))
+        assertNull(StreamingService.of("CRUNCHYROLLS"))
+
+        // Service-owned kids categories still stay inside their service's folder (KIDS remains last).
+        assertEquals(StreamingService.PRIME, StreamingService.of("PRIME | KIDS MOVIES"))
+        assertEquals(StreamingService.HOTSTAR, StreamingService.of("DISNEY+ HOTSTAR | KIDS MOVIES"))
+        assertEquals(StreamingService.HOTSTAR, StreamingService.of("HOTSTAR | KIDS"))
+        assertEquals(StreamingService.ZEE5, StreamingService.of("ZEE5 | KIDS"))
+        assertEquals(StreamingService.SONY_LIV, StreamingService.of("SONYLIV | KIDS SHOWS"))
+        assertEquals(StreamingService.CRUNCHYROLL, StreamingService.of("CRUNCHYROLL | KIDS ANIME"))
+    }
+
     @Test fun shortTitleDropsTheServiceAndSeparator() {
         assertEquals("HINDI MOVIES", StreamingService.NETFLIX.shortTitle("NETFLIX | HINDI MOVIES"))
         assertEquals("KIDS MOVIES", StreamingService.DISNEY_PLUS.shortTitle("DISNEY PLUS - KIDS MOVIES"))

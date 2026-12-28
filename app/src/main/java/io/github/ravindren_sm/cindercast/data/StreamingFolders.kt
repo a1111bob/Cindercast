@@ -11,10 +11,18 @@ package io.github.ravindren_sm.cindercast.data
  */
 enum class StreamingService(val label: String, private val pattern: Regex) {
     NETFLIX("Netflix", Regex("(?i)\\bNETFLIX\\b")),
+    // Before DISNEY_PLUS so "DISNEY+ HOTSTAR" groups under Hotstar instead of leaving "HOTSTAR |" in Disney+.
+    HOTSTAR("Hotstar", Regex("(?i)(?:\\bDISNEY\\s*(?:\\+|PLUS\\b)\\s*)?\\bHOTSTAR\\b")),
     // "DISNEY+", "DISNEY +", "DISNEY PLUS", "DISNEYPLUS". Plain "DISNEY" (classic films, Disney Channel) is not Disney+.
     DISNEY_PLUS("Disney+", Regex("(?i)\\bDISNEY\\s*(\\+|PLUS\\b)")),
     // "APPLE TV", "APPLE TV+", "APPLETV+", "APPLE+".
     APPLE_TV("Apple TV+", Regex("(?i)\\bAPPLE\\s*(TV\\b\\s*\\+?|\\+)")),
+    // "PRIME | ...", "PRIME VIDEO", "AMAZON PRIME". Bare "PRIME" only matches at the start or between separators so
+    // titles like "PRIME TIME", "PRIME SUSPECT", or "OPTIMUS PRIME" stay ungrouped.
+    PRIME("Prime", Regex("(?i)(?:\\bAMAZON\\s+PRIME(?:\\s+VIDEO)?\\b|\\bPRIME\\s+VIDEO\\b|(?:^|[|:/\\-])\\s*PRIME\\s*(?=[|:/\\-]|$))")),
+    ZEE5("Zee5", Regex("(?i)\\bZEE\\s*5\\b")),
+    SONY_LIV("SonyLIV", Regex("(?i)\\bSONY\\s*LIV\\b")),
+    CRUNCHYROLL("Crunchyroll", Regex("(?i)\\bCRUNCHYROLL\\b")),
     // Not a service: children's categories ("KIDS | ENGLISH MOVIES", "CARTOON MOVIES"). Last, so a service's own kids
     // category ("DISNEY+ | KIDS MOVIES") stays in that service's folder. "ANIME" is not counted as children's.
     KIDS("Kids", Regex("(?i)\\b(KIDS?|CHILDREN'?S?|CARTOONS?)\\b"));
@@ -59,7 +67,7 @@ object StreamingFolders {
      * The rail's rows for [categories] (already filtered for the profile and hidden categories), in the portal's order,
      * except that each service's categories are gathered into one folder, placed where the service's first category was.
      * A folder's categories are listed under it only when its service is in [expanded]. A service with a single
-     * category still gets its folder, so Netflix, Disney+, Apple TV+ and Kids are always found the same way.
+     * category still gets its folder, so each streaming service and Kids are always found the same way.
      */
     fun rows(categories: List<VodCategory>, expanded: Set<StreamingService>): List<RailRow> {
         val byService = categories.groupBy { StreamingService.of(it.title) }
