@@ -291,7 +291,7 @@ fun HomeScreen(
             if (!continueTiles.isNullOrEmpty()) {
                 Text("Continue watching", style = Tokens.TitleMedium, color = Tokens.TextPrimary)
                 TileRow(
-                    continueTiles, ::continueFocusId, 168.dp, portalUrl, memory, onResume, ::open,
+                    continueTiles, ::continueFocusId, 260.dp, portalUrl, memory, onResume, ::open,
                     onFocusTile = { t -> focusedSpotlight = t.toSpotlight(portalUrl) },
                     reserveSubtitle = true,
                 )
@@ -330,7 +330,7 @@ fun HomeScreen(
             if (recentTiles.isNotEmpty()) {
                 Text("Recently watched", style = Tokens.TitleMedium, color = Tokens.TextPrimary)
                 TileRow(
-                    recentTiles, ::recentFocusId, 168.dp, portalUrl, memory, onResume, ::open,
+                    recentTiles, ::recentFocusId, 230.dp, portalUrl, memory, onResume, ::open,
                     onFocusTile = { t -> focusedSpotlight = t.toSpotlight(portalUrl) },
                     reserveSubtitle = false,
                 )
@@ -421,7 +421,7 @@ fun HomeScreen(
                         itemsIndexed(row.titles, key = { _, v -> v.id }, contentType = { _, _ -> "pin-vod" }) { i, v ->
                             val vUrl = PosterUrl.resolve(v.posterUri, portalUrl)
                             OsFocusable(
-                                id = homePinFocusId(r, i), memory = memory, variant = FocusVariant.CARD, modifier = Modifier.width(170.dp),
+                                id = homePinFocusId(r, i), memory = memory, variant = FocusVariant.CARD, modifier = Modifier.width(230.dp),
                                 onSelect = { onOpenPinnedTitle(v) },
                                 onFocusChange = { f ->
                                     if (f) focusedSpotlight = HomeSpotlight(
@@ -493,12 +493,12 @@ private fun HomeSportTile(
         variant = FocusVariant.CARD,
         onSelect = onSelect,
         onFocusChange = onFocusChange,
-        modifier = Modifier.width(340.dp),
+        modifier = Modifier.width(400.dp),
     ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(192.dp)
+                .height(220.dp)
                 .background(Tokens.Surface1, RoundedCornerShape(Radii.Sm))
                 .padding(Spacing.S2),
             verticalArrangement = Arrangement.SpaceBetween,
