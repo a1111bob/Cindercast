@@ -76,7 +76,7 @@ fun LeftNavRail(
     val expanded = layout == NavLayout.LEFT_RAIL_EXPANDED || railHasFocus
     LaunchedEffect(expanded) { onExpandedChange(expanded) }
     val railWidth by animateDpAsState(
-        targetValue = if (expanded) 256.dp else 88.dp,
+        targetValue = if (expanded) 316.dp else 108.dp,
         animationSpec = tween(durationMillis = 180, easing = RailEasing),
         label = "railWidth",
     )
@@ -125,14 +125,14 @@ fun LeftNavRail(
                 .padding(horizontal = if (expanded) Spacing.S1 else 0.dp),
             contentAlignment = if (expanded) Alignment.CenterStart else Alignment.Center,
         ) {
-            LogoMark(size = 34.dp, withName = expanded)
+            LogoMark(size = 44.dp, withName = expanded)
         }
 
         Spacer(Modifier.weight(topWeight))
 
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally,
         ) {
             tabs.forEach { tab ->
@@ -156,17 +156,17 @@ fun LeftNavRail(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(56.dp)
+                            .height(66.dp)
                             .background(pillBg, RoundedCornerShape(Radii.Sm))
                             .padding(horizontal = if (expanded) Spacing.S2 else 0.dp),
                         horizontalArrangement = if (expanded) Arrangement.spacedBy(Spacing.S2) else Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OsNavIcon(route = tab, tint = iconTint, size = 30.dp, filled = isActive)
+                        OsNavIcon(route = tab, tint = iconTint, size = 38.dp, filled = isActive)
                         if (expanded) {
                             Text(
                                 text = tab.label,
-                                style = Tokens.BodyLarge,
+                                style = Tokens.TitleMedium,
                                 color = labelColor,
                                 maxLines = 1,
                                 softWrap = false,
@@ -201,7 +201,7 @@ private fun ClockWeatherRailFooter(weather: WeatherSnapshot?, expanded: Boolean)
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Spacing.S1),
                 ) {
-                    OsWeatherIcon(weather.condition, tint = Tokens.TextSecondary, accentTint = Tokens.AccentPrimary, size = 24.dp, animate = false)
+                    OsWeatherIcon(weather.condition, tint = Tokens.TextSecondary, accentTint = Tokens.AccentPrimary, size = 28.dp, animate = false)
                     Text(
                         weather.tempLabel,
                         style = Tokens.Body.copy(fontFeatureSettings = "tnum"),

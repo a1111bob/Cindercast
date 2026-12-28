@@ -1147,8 +1147,8 @@ fun AppShell(
         val permanentExpanded = usesLeftRail && !isFullScreenRoute && appearance.navLayout == NavLayout.LEFT_RAIL_EXPANDED
         val contentStartPad = when {
             !usesLeftRail || isFullScreenRoute -> 0.dp
-            permanentExpanded -> 256.dp
-            else -> 88.dp
+            permanentExpanded -> 316.dp
+            else -> 108.dp
         }
     Column(Modifier.fillMaxSize().padding(start = contentStartPad)) {
         if (stack.current.route == Route.SETUP) {

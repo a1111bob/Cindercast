@@ -435,3 +435,116 @@ fun OsAudioWaveIcon(
         drawLine(tint, Offset(w * 0.76f, h * 0.32f), Offset(w * 0.76f, h * 0.68f), stroke, StrokeCap.Round)
     }
 }
+
+/**
+ * Clean geometric vector emblems for Live Sports cards on Home (zero bitmap/network cost, API 25+).
+ * Matches common league/sport labels and falls back to a minimal trophy silhouette.
+ */
+@Composable
+fun OsSportIcon(
+    leagueOrTitle: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 72.dp,
+) {
+    val label = leagueOrTitle.lowercase()
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val sw = (w * 0.055f).coerceAtLeast(2f)
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when {
+            "soccer" in label || "mls" in label || "epl" in label || "premier" in label || "uefa" in label || "fifa" in label || "la liga" in label || "serie a" in label || "bundesliga" in label -> {
+                val r = w * 0.38f
+                drawCircle(tint, radius = r, center = Offset(cx, cy), style = stroke)
+                val pent = Path().apply {
+                    for (i in 0 until 5) {
+                        val a = -PI / 2.0 + i * (2.0 * PI / 5.0)
+                        val px = cx + (cos(a) * r * 0.42f).toFloat()
+                        val py = cy + (sin(a) * r * 0.42f).toFloat()
+                        if (i == 0) moveTo(px, py) else lineTo(px, py)
+                        drawLine(tint, Offset(px, py), Offset(cx + (cos(a) * r).toFloat(), cy + (sin(a) * r).toFloat()), sw * 0.85f, StrokeCap.Round)
+                    }
+                    close()
+                }
+                drawPath(pent, tint, style = stroke)
+            }
+            "cricket" in label || "ipl" in label || "test" in label || "odi" in label || "t20" in label -> {
+                // Three stumps + bails + small ball
+                listOf(0.28f, 0.46f, 0.64f).forEach { fx ->
+                    drawLine(tint, Offset(w * fx, h * 0.24f), Offset(w * fx, h * 0.84f), sw, StrokeCap.Round)
+                }
+                drawLine(tint, Offset(w * 0.25f, h * 0.23f), Offset(w * 0.45f, h * 0.23f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.47f, h * 0.23f), Offset(w * 0.67f, h * 0.23f), sw, StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.78f, h * 0.64f), style = stroke)
+            }
+            "basketball" in label || "nba" in label || "wnba" in label || "ncaa" in label -> {
+                val r = w * 0.38f
+                drawCircle(tint, radius = r, center = Offset(cx, cy), style = stroke)
+                drawLine(tint, Offset(cx - r, cy), Offset(cx + r, cy), sw, StrokeCap.Round)
+                drawLine(tint, Offset(cx, cy - r), Offset(cx, cy + r), sw, StrokeCap.Round)
+                drawArc(tint, startAngle = -55f, sweepAngle = 110f, useCenter = false, topLeft = Offset(cx - r * 1.15f, cy - r * 0.82f), size = Size(r * 1.1f, r * 1.64f), style = stroke)
+                drawArc(tint, startAngle = 125f, sweepAngle = 110f, useCenter = false, topLeft = Offset(cx + r * 0.05f, cy - r * 0.82f), size = Size(r * 1.1f, r * 1.64f), style = stroke)
+            }
+            "nfl" in label || "football" in label -> {
+                val oval = Path().apply {
+                    moveTo(w * 0.16f, h * 0.76f)
+                    cubicTo(w * 0.10f, h * 0.34f, w * 0.38f, h * 0.10f, w * 0.84f, h * 0.24f)
+                    cubicTo(w * 0.90f, h * 0.66f, w * 0.62f, h * 0.90f, w * 0.16f, h * 0.76f)
+                    close()
+                }
+                drawPath(oval, tint, style = stroke)
+                drawLine(tint, Offset(w * 0.38f, h * 0.62f), Offset(w * 0.62f, h * 0.38f), sw, StrokeCap.Round)
+                for (t in listOf(0.42f, 0.50f, 0.58f)) {
+                    drawLine(tint, Offset(w * (t - 0.06f), h * (1f - t - 0.06f)), Offset(w * (t + 0.06f), h * (1f - t + 0.06f)), sw * 0.85f, StrokeCap.Round)
+                }
+            }
+            "baseball" in label || "mlb" in label -> {
+                val r = w * 0.38f
+                drawCircle(tint, radius = r, center = Offset(cx, cy), style = stroke)
+                drawArc(tint, startAngle = -60f, sweepAngle = 120f, useCenter = false, topLeft = Offset(cx - r * 1.25f, cy - r * 0.85f), size = Size(r * 1.05f, r * 1.7f), style = stroke)
+                drawArc(tint, startAngle = 120f, sweepAngle = 120f, useCenter = false, topLeft = Offset(cx + r * 0.2f, cy - r * 0.85f), size = Size(r * 1.05f, r * 1.7f), style = stroke)
+            }
+            "hockey" in label || "nhl" in label -> {
+                // Crossed hockey sticks + puck
+                val stick1 = Path().apply { moveTo(w * 0.22f, h * 0.20f); lineTo(w * 0.64f, h * 0.76f); lineTo(w * 0.82f, h * 0.76f) }
+                val stick2 = Path().apply { moveTo(w * 0.78f, h * 0.20f); lineTo(w * 0.36f, h * 0.76f); lineTo(w * 0.18f, h * 0.76f) }
+                drawPath(stick1, tint, style = stroke)
+                drawPath(stick2, tint, style = stroke)
+                drawRoundRect(tint, topLeft = Offset(w * 0.42f, h * 0.76f), size = Size(w * 0.16f, h * 0.09f), cornerRadius = CornerRadius(w * 0.04f, w * 0.04f))
+            }
+            "tennis" in label || "atp" in label || "wta" in label -> {
+                val r = w * 0.38f
+                drawCircle(tint, radius = r, center = Offset(cx, cy), style = stroke)
+                drawArc(tint, startAngle = -45f, sweepAngle = 90f, useCenter = false, topLeft = Offset(cx - r * 1.2f, cy - r * 0.9f), size = Size(r * 1.0f, r * 1.8f), style = stroke)
+                drawArc(tint, startAngle = 135f, sweepAngle = 90f, useCenter = false, topLeft = Offset(cx + r * 0.2f, cy - r * 0.9f), size = Size(r * 1.0f, r * 1.8f), style = stroke)
+            }
+            "f1" in label || "formula" in label || "motor" in label || "nascar" in label || "racing" in label -> {
+                // Checkered flag silhouette
+                drawLine(tint, Offset(w * 0.24f, h * 0.18f), Offset(w * 0.24f, h * 0.84f), sw, StrokeCap.Round)
+                drawRoundRect(tint, topLeft = Offset(w * 0.24f, h * 0.22f), size = Size(w * 0.56f, h * 0.36f), cornerRadius = CornerRadius(w * 0.04f, w * 0.04f), style = stroke)
+                drawLine(tint, Offset(w * 0.24f, h * 0.40f), Offset(w * 0.80f, h * 0.40f), sw * 0.8f)
+                drawLine(tint, Offset(w * 0.42f, h * 0.22f), Offset(w * 0.42f, h * 0.58f), sw * 0.8f)
+                drawLine(tint, Offset(w * 0.61f, h * 0.22f), Offset(w * 0.61f, h * 0.58f), sw * 0.8f)
+            }
+            else -> {
+                // Minimal trophy fallback
+                val cup = Path().apply {
+                    moveTo(w * 0.28f, h * 0.18f)
+                    lineTo(w * 0.72f, h * 0.18f)
+                    lineTo(w * 0.72f, h * 0.44f)
+                    cubicTo(w * 0.72f, h * 0.60f, w * 0.60f, h * 0.68f, w * 0.50f, h * 0.68f)
+                    cubicTo(w * 0.40f, h * 0.68f, w * 0.28f, h * 0.60f, w * 0.28f, h * 0.44f)
+                    close()
+                    moveTo(w * 0.50f, h * 0.68f)
+                    lineTo(w * 0.50f, h * 0.84f)
+                    moveTo(w * 0.34f, h * 0.84f)
+                    lineTo(w * 0.66f, h * 0.84f)
+                }
+                drawPath(cup, tint, style = stroke)
+            }
+        }
+    }
+}

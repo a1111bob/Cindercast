@@ -479,6 +479,21 @@ fun HomeScreen(
     }
 }
 
+private fun sportAccentColor(label: String): Color {
+    val l = label.lowercase()
+    return when {
+        "soccer" in l || "mls" in l || "epl" in l || "premier" in l || "uefa" in l || "fifa" in l || "la liga" in l || "serie a" in l -> Color(0xFF10B981)
+        "cricket" in l || "ipl" in l || "test" in l || "odi" in l || "t20" in l -> Color(0xFFF59E0B)
+        "basketball" in l || "nba" in l || "wnba" in l -> Color(0xFFF97316)
+        "nfl" in l || "football" in l -> Color(0xFF38BDF8)
+        "baseball" in l || "mlb" in l -> Color(0xFFEF4444)
+        "hockey" in l || "nhl" in l -> Color(0xFF60A5FA)
+        "tennis" in l || "atp" in l || "wta" in l -> Color(0xFF84CC16)
+        "f1" in l || "formula" in l || "motor" in l || "nascar" in l || "racing" in l -> Color(0xFFE11D48)
+        else -> Tokens.AccentPrimary
+    }
+}
+
 @Composable
 private fun HomeSportTile(
     id: String,
@@ -487,6 +502,8 @@ private fun HomeSportTile(
     onSelect: () -> Unit,
     onFocusChange: (Boolean) -> Unit,
 ) {
+    val sportHint = "${card.leagueLabel} ${card.title} ${card.networkBadge}"
+    val tint = remember(sportHint) { sportAccentColor(sportHint) }
     OsFocusable(
         id = id,
         memory = memory,
@@ -495,82 +512,125 @@ private fun HomeSportTile(
         onFocusChange = onFocusChange,
         modifier = Modifier.width(400.dp),
     ) { _ ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(220.dp)
-                .background(Tokens.Surface1, RoundedCornerShape(Radii.Sm))
-                .padding(Spacing.S2),
-            verticalArrangement = Arrangement.SpaceBetween,
+                .background(
+                    brush = Brush.linearGradient(
+                        colors = listOf(tint.copy(alpha = 0.24f), Tokens.Surface1),
+                    ),
+                    shape = RoundedCornerShape(Radii.Sm),
+                ),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Subtle oversized sport emblem watermark on the right (Apple TV Sports card feel).
+            io.github.ravindren_sm.cindercast.ui.components.OsSportIcon(
+                leagueOrTitle = sportHint,
+                tint = tint.copy(alpha = 0.26f),
+                size = 112.dp,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = Spacing.S2, top = Spacing.S3),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(Spacing.S2),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (card.networkBadge.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (card.networkBadge.isNotBlank()) {
+                        Text(
+                            text = card.networkBadge,
+                            style = Tokens.Body.copy(fontWeight = FontWeight.Bold),
+                            color = Tokens.TextPrimary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .background(Tokens.BgCanvas.copy(alpha = 0.55f), RoundedCornerShape(Radii.Sm))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                    if (card.channels.size > 1) {
+                        Text(
+                            text = "${card.channels.size} feeds",
+                            style = Tokens.Body,
+                            color = Tokens.TextSecondary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .background(Tokens.BgCanvas.copy(alpha = 0.45f), RoundedCornerShape(Radii.Sm))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .background(Tokens.BgCanvas.copy(alpha = 0.78f), RoundedCornerShape(Radii.Sm))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .width(8.dp)
+                                .height(8.dp)
+                                .background(Tokens.StatusError, RoundedCornerShape(4.dp)),
+                        )
+                        Text(
+                            text = "LIVE",
+                            style = Tokens.Body.copy(fontWeight = FontWeight.Bold),
+                            color = Tokens.TextPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(0.78f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (card.leagueLabel.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            io.github.ravindren_sm.cindercast.ui.components.OsSportIcon(
+                                leagueOrTitle = sportHint,
+                                tint = tint,
+                                size = 22.dp,
+                            )
+                            Text(
+                                text = card.leagueLabel,
+                                style = Tokens.Body.copy(fontWeight = FontWeight.SemiBold),
+                                color = tint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     Text(
-                        text = card.networkBadge,
-                        style = Tokens.Body.copy(fontWeight = FontWeight.Bold),
+                        text = card.title,
+                        style = Tokens.TitleMedium,
                         color = Tokens.TextPrimary,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .background(Tokens.Surface2, RoundedCornerShape(Radii.Sm))
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
-                if (card.channels.size > 1) {
-                    Text(
-                        text = "${card.channels.size} feeds",
-                        style = Tokens.Body,
-                        color = Tokens.TextSecondary,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .background(Tokens.Surface2, RoundedCornerShape(Radii.Sm))
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = "LIVE",
-                    style = Tokens.Body.copy(fontWeight = FontWeight.Bold),
-                    color = Tokens.StatusError,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .background(Tokens.BgCanvas.copy(alpha = 0.85f), RoundedCornerShape(Radii.Sm))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (card.leagueLabel.isNotBlank()) {
-                    Text(
-                        text = card.leagueLabel,
-                        style = Tokens.Body,
-                        color = Tokens.TextSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = card.title,
-                    style = Tokens.TitleMedium,
-                    color = Tokens.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .background(Tokens.SurfaceEmpty, RoundedCornerShape(2.dp)),
-            ) {
                 Box(
                     Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(card.progress.coerceIn(0f, 1f))
-                        .background(Tokens.StatusError, RoundedCornerShape(2.dp)),
-                )
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .background(Tokens.SurfaceEmpty, RoundedCornerShape(2.dp)),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(card.progress.coerceIn(0f, 1f))
+                            .background(Tokens.StatusError, RoundedCornerShape(2.dp)),
+                    )
+                }
             }
         }
     }
