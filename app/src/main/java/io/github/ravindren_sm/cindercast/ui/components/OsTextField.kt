@@ -75,8 +75,16 @@ fun OsTextField(
     downId: String? = null,
     /** Focus ID that Up should move to, likewise (a full-width field otherwise picks the element nearest its centre). */
     upId: String? = null,
+    /** Bump to leave edit mode from outside (closes the keyboard, focus stays on the field). 0 does nothing. */
+    finishRequest: Int = 0,
+    /** Called each time edit mode starts (the keyboard opens). */
+    onEditStart: () -> Unit = {},
+    /** Called each time edit mode ends, however it ended (Done, Back, D-pad or [finishRequest]). */
+    onEditEnd: () -> Unit = {},
 ) {
     var editing by remember { mutableStateOf(false) }
+    var everEdited by remember { mutableStateOf(false) }
+    LaunchedEffect(editing) { if (editing) { everEdited = true; onEditStart() } else if (everEdited) onEditEnd() }
     var hadFocusWhileEditing by remember { mutableStateOf(false) }
     var returnFocusToDisplay by remember { mutableStateOf(false) }
     var leftByDpad by remember { mutableStateOf(false) }
@@ -110,6 +118,8 @@ fun OsTextField(
         hadFocusWhileEditing = false
         if (moveOn) focusManager.moveFocus(FocusDirection.Down) else returnFocusToDisplay = true
     }
+
+    LaunchedEffect(finishRequest) { if (finishRequest > 0 && editing) finishEditing(moveOn = false) }
 
     // While editing, Back only ends the edit (closes the keyboard); it must not also leave the screen.
     BackHandler(enabled = editing) { finishEditing(moveOn = false) }

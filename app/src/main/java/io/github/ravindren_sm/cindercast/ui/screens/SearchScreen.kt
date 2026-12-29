@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import io.github.ravindren_sm.cindercast.ui.components.HEART
 import io.github.ravindren_sm.cindercast.ui.components.OsCheckIcon
 import io.github.ravindren_sm.cindercast.ui.components.OsHeartIcon
+import io.github.ravindren_sm.cindercast.data.VoiceSearch
 
 const val SEARCH_INPUT_ID = "search-input"
 const val SEARCH_GO_ID = "search-go"
@@ -134,6 +135,33 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     var picker: FilterPicker? by remember { mutableStateOf(null) }
+    // Voice (see VoiceSearch): with the keyboard open, holding the remote's microphone button types the spoken words into
+    // the box. Words arriving at once count as dictation; once they stop changing the keyboard closes, the search runs and
+    // focus goes to the results.
+    var finishRequest by remember { mutableIntStateOf(0) }
+    var dictated by remember { mutableStateOf(false) }
+    // The box's text when the keyboard opened, and whether anything was typed since: dictation before any typing replaces
+    // the last search instead of being added to it.
+    var textAtEditStart by remember { mutableStateOf("") }
+    var typedThisEdit by remember { mutableStateOf(false) }
+    fun onBoxChange(new: String) {
+        val old = state.query
+        when {
+            VoiceSearch.looksDictated(old, new) -> {
+                dictated = true
+                state.query = if (!typedThisEdit) VoiceSearch.spokenPart(textAtEditStart, new) else new
+            }
+            else -> { if (!dictated) typedThisEdit = true; state.query = new }
+        }
+    }
+    LaunchedEffect(dictated, state.query) {
+        if (!dictated || state.query.isBlank()) return@LaunchedEffect
+        delay(VoiceSearch.DICTATION_SETTLE_MILLIS)
+        dictated = false
+        finishRequest++
+        state.focusResultsWhenDone = true
+        state.submitTick++
+    }
     // When the index button disappears (indexing finished or paused) focus would fall to the tab bar: bring it back to the box.
     LaunchedEffect(state.index.enabled, state.index.complete) {
         delay(150)
@@ -181,12 +209,19 @@ fun SearchScreen(
             else -> "search-filter-language"
         }
         OsTextField(
-            id = SEARCH_INPUT_ID, memory = memory, value = state.query, onValueChange = { state.query = it }, upId = upTarget,
+            id = SEARCH_INPUT_ID, memory = memory,
+            value = state.query,
+            onValueChange = { onBoxChange(it) },
+            upId = upTarget,
             label = "Search",
-            hint = if (isKids) "Movies and shows" else "Movies, shows and channels",
+            hint = (if (isKids) "Movies and shows. " else "Movies, shows and channels. ") +
+                "Select the box, then type, or hold the remote's microphone button and say what to search for.",
             imeAction = ImeAction.Done,
             downId = SEARCH_GO_ID,
             onDone = { state.submitTick++ },
+            finishRequest = finishRequest,
+            onEditStart = { textAtEditStart = state.query; typedThisEdit = false; dictated = false },
+            onEditEnd = { dictated = false },
         )
         // A visible way to run the search (the keyboard's Done key and typing also run it), and a way to use the filters on their
         // own: a search needs at least two typed letters, so filters alone list nothing.
