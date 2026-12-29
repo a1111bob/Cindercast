@@ -299,6 +299,7 @@ class EpisodeNavigationUiTest {
                 rule.onAllNodesWithTag(continueFocusId(0)).fetchSemanticsNodes()
                     .any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false } }
         }
+        rule.mainClock.advanceTimeBy(450)
         rule.waitForIdle()
         rule.onNodeWithTag(continueFocusId(1)).requestFocus()
         rule.waitUntil(3_000) {

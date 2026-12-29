@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusProperties
@@ -38,20 +41,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import io.github.ravindren_sm.cindercast.data.ClockWeatherPlacement
 import io.github.ravindren_sm.cindercast.data.NavLayout
 import io.github.ravindren_sm.cindercast.data.WeatherSnapshot
 import io.github.ravindren_sm.cindercast.nav.Route
 import io.github.ravindren_sm.cindercast.nav.tabFocusId
+import io.github.ravindren_sm.cindercast.profiles.ProfileInfo
 import io.github.ravindren_sm.cindercast.ui.focus.FocusMemory
+import io.github.ravindren_sm.cindercast.ui.screens.PROFILE_COLORS
 import io.github.ravindren_sm.cindercast.ui.theme.Radii
 import io.github.ravindren_sm.cindercast.ui.theme.Spacing
 import io.github.ravindren_sm.cindercast.ui.theme.Tokens
 import kotlinx.coroutines.delay
 
 const val LEFT_NAV_RAIL_TAG = "left-nav-rail"
+const val NAV_SWITCH_PROFILE_ID = "nav-switch-profile"
 
 private val RailEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
@@ -71,6 +80,8 @@ fun LeftNavRail(
     modifier: Modifier = Modifier,
     tabs: List<Route> = Route.TABS,
     onExpandedChange: (Boolean) -> Unit = {},
+    profile: ProfileInfo? = null,
+    onSwitchProfile: (() -> Unit)? = null,
 ) {
     var railHasFocus by remember { mutableStateOf(false) }
     val expanded = layout == NavLayout.LEFT_RAIL_EXPANDED || railHasFocus
@@ -128,6 +139,16 @@ fun LeftNavRail(
             LogoMark(size = 44.dp, withName = expanded)
         }
 
+        if (profile != null) {
+            Spacer(Modifier.height(Spacing.S2))
+            ProfileRailBlock(
+                profile = profile,
+                expanded = expanded,
+                memory = memory,
+                onSwitchProfile = onSwitchProfile,
+            )
+        }
+
         Spacer(Modifier.weight(topWeight))
 
         Column(
@@ -181,6 +202,125 @@ fun LeftNavRail(
 
         if (clockWeatherPlacement == ClockWeatherPlacement.RAIL_BOTTOM) {
             ClockWeatherRailFooter(weather = weather, expanded = expanded)
+        }
+    }
+}
+
+@Composable
+private fun ProfileRailBlock(
+    profile: ProfileInfo,
+    expanded: Boolean,
+    memory: FocusMemory,
+    onSwitchProfile: (() -> Unit)?,
+) {
+    val avatarColor = PROFILE_COLORS[profile.colorIndex.mod(PROFILE_COLORS.size)]
+    val initial = profile.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+    if (expanded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.S1),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.S1),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(avatarColor),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = initial,
+                        style = Tokens.Body.copy(fontSize = 18.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold),
+                        color = Tokens.TextPrimary,
+                        maxLines = 1,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = profile.name,
+                        style = Tokens.BodyLarge,
+                        color = Tokens.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (profile.isKids) {
+                        Text(
+                            text = "Kids",
+                            style = Tokens.Body.copy(fontSize = 18.sp, lineHeight = 20.sp),
+                            color = Tokens.TextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (onSwitchProfile != null) {
+                OsFocusable(
+                    id = NAV_SWITCH_PROFILE_ID,
+                    memory = memory,
+                    variant = FocusVariant.BUTTON,
+                    onSelect = onSwitchProfile,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { focused ->
+                    Text(
+                        text = "Switch profile",
+                        style = Tokens.Body.copy(fontSize = 20.sp, lineHeight = 24.sp),
+                        color = if (focused) Tokens.TextPrimary else Tokens.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = Spacing.S2, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(avatarColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = initial,
+                    style = Tokens.Body.copy(fontSize = 18.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold),
+                    color = Tokens.TextPrimary,
+                    maxLines = 1,
+                )
+            }
+            Text(
+                text = profile.name,
+                style = Tokens.Body.copy(fontSize = 16.sp, lineHeight = 20.sp),
+                color = Tokens.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (onSwitchProfile != null) {
+                OsFocusable(
+                    id = NAV_SWITCH_PROFILE_ID,
+                    memory = memory,
+                    variant = FocusVariant.BUTTON,
+                    onSelect = onSwitchProfile,
+                ) { focused ->
+                    Text(
+                        text = "Switch",
+                        style = Tokens.Body.copy(fontSize = 15.sp, lineHeight = 18.sp),
+                        color = if (focused) Tokens.TextPrimary else Tokens.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+            }
         }
     }
 }

@@ -53,6 +53,7 @@ import io.github.ravindren_sm.cindercast.nav.tabFocusId
 import io.github.ravindren_sm.cindercast.profiles.ContinueTile
 import io.github.ravindren_sm.cindercast.profiles.FavoriteItems
 import io.github.ravindren_sm.cindercast.profiles.Kinds
+import io.github.ravindren_sm.cindercast.profiles.ProfileInfo
 import io.github.ravindren_sm.cindercast.provider.HttpProbe
 import io.github.ravindren_sm.cindercast.provider.LiveChannel
 import io.github.ravindren_sm.cindercast.provider.PortalSettings
@@ -64,7 +65,9 @@ import io.github.ravindren_sm.cindercast.ui.components.AMBIENT_IDLE_TAG
 import io.github.ravindren_sm.cindercast.ui.components.AmbientIdleOverlay
 import io.github.ravindren_sm.cindercast.ui.components.LEFT_NAV_RAIL_TAG
 import io.github.ravindren_sm.cindercast.ui.components.LeftNavRail
+import io.github.ravindren_sm.cindercast.ui.components.NAV_SWITCH_PROFILE_ID
 import io.github.ravindren_sm.cindercast.ui.components.OsFocusable
+import io.github.ravindren_sm.cindercast.ui.components.TopNavBar
 import io.github.ravindren_sm.cindercast.ui.components.TRACKS_DIM_ID
 import io.github.ravindren_sm.cindercast.ui.focus.FocusMemory
 import io.github.ravindren_sm.cindercast.ui.focus.LocalLeftRailTabId
@@ -420,5 +423,65 @@ class LivingRoomRefreshTest {
         rule.waitForIdle()
         assertTrue(rule.onAllNodesWithText("Live now in Sports").fetchSemanticsNodes().isEmpty())
         assertTrue(rule.onAllNodesWithTag(homeSportFocusId(0)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun leftNavRailShowsProfileAndSwitchProfileButtonInUpperLeft() {
+        val memory = FocusMemory()
+        var switchClicked = 0
+        val sampleProfile = ProfileInfo(id = 1L, name = "Sriram", isKids = false, colorIndex = 2)
+
+        var expanded by mutableStateOf(false)
+        rule.setContent {
+            CindercastTheme(AppearanceSettings.DEFAULT.copy(navLayout = if (expanded) NavLayout.LEFT_RAIL_EXPANDED else NavLayout.LEFT_RAIL_AUTO)) {
+                LeftNavRail(
+                    activeTab = Route.HOME,
+                    layout = if (expanded) NavLayout.LEFT_RAIL_EXPANDED else NavLayout.LEFT_RAIL_AUTO,
+                    clockWeatherPlacement = ClockWeatherPlacement.TOP_RIGHT,
+                    weather = null,
+                    memory = memory,
+                    onSelectTab = {},
+                    profile = sampleProfile,
+                    onSwitchProfile = { switchClicked++; expanded = true },
+                )
+            }
+        }
+
+        rule.onNodeWithText("Sriram").assertIsDisplayed()
+        rule.onNodeWithText("Switch").assertIsDisplayed()
+        rule.onNodeWithTag(NAV_SWITCH_PROFILE_ID).performClick()
+        rule.waitUntil(3_000) {
+            rule.onNodeWithTag(LEFT_NAV_RAIL_TAG).getUnclippedBoundsInRoot().run { (right - left).value } > 200f
+        }
+        rule.waitForIdle()
+        assertEquals(1, switchClicked)
+        rule.onNodeWithText("Sriram").assertIsDisplayed()
+        val btnBounds = rule.onNodeWithText("Switch profile").getUnclippedBoundsInRoot()
+        assertTrue("Switch profile clipped or hidden: bounds=$btnBounds", (btnBounds.right - btnBounds.left).value > 0f)
+        rule.onNodeWithText("Switch profile").assertIsDisplayed()
+    }
+
+    @Test
+    fun topNavBarShowsProfileAndSwitchProfileButtonInUpperLeft() {
+        val memory = FocusMemory()
+        var switchClicked = 0
+        val sampleProfile = ProfileInfo(id = 2L, name = "Maya", isKids = true, colorIndex = 4)
+
+        rule.setContent {
+            CindercastTheme(AppearanceSettings.DEFAULT.copy(navLayout = NavLayout.TOP_BAR)) {
+                TopNavBar(
+                    activeTab = Route.HOME,
+                    memory = memory,
+                    onSelectTab = {},
+                    profile = sampleProfile,
+                    onSwitchProfile = { switchClicked++ },
+                )
+            }
+        }
+
+        rule.onNodeWithText("Maya").assertIsDisplayed()
+        rule.onNodeWithText("Switch profile").assertIsDisplayed()
+        rule.onNodeWithTag(NAV_SWITCH_PROFILE_ID).performClick()
+        assertEquals(1, switchClicked)
     }
 }
