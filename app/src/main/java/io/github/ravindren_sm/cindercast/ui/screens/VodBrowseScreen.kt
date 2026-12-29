@@ -58,6 +58,9 @@ import io.github.ravindren_sm.cindercast.data.VodKind
 import io.github.ravindren_sm.cindercast.provider.PortalText
 import io.github.ravindren_sm.cindercast.provider.ShownRating
 import io.github.ravindren_sm.cindercast.data.RatingLabels
+import io.github.ravindren_sm.cindercast.data.RailRow
+import io.github.ravindren_sm.cindercast.data.StreamingFolders
+import io.github.ravindren_sm.cindercast.data.StreamingService
 import io.github.ravindren_sm.cindercast.provider.VodItem
 import io.github.ravindren_sm.cindercast.ui.components.DefaultsNotice
 import io.github.ravindren_sm.cindercast.ui.components.DefaultsNoticeState
@@ -147,6 +150,25 @@ class VodBrowseState(private val catalog: VodCatalog, val kind: VodKind) {
     val gridState = LazyGridState()
 
     private var hiddenCategoryIds: Set<String> = emptySet()
+
+    /** Streaming-service folders (Netflix, Disney+) opened on the rail. Closed by default; kept while the app runs. */
+    var expandedServices: Set<StreamingService> by mutableStateOf(emptySet())
+        private set
+
+    fun toggleService(service: StreamingService) {
+        expandedServices = if (service in expandedServices) expandedServices - service else expandedServices + service
+    }
+
+    /** The rail's rows: the visible, non-hidden categories with each service's categories gathered in a folder. */
+    fun railRows(shown: List<VodCategory> = categories.filterNot { it.id in hiddenCategoryIds }): List<RailRow> =
+        StreamingFolders.rows(shown, expandedServices)
+
+    /** Focus ID of the selected category's rail row, or of its folder's row when that folder is closed. */
+    fun selectedRailFocusId(): String {
+        val shown = categories.filterNot { it.id in hiddenCategoryIds }
+        val row = StreamingFolders.rowOf(railRows(shown), categories.getOrNull(selected)?.id, shown)
+        return categoryFocusId(row.coerceAtLeast(0))
+    }
 
     /** Loads the categories and selects the first non-hidden one. Blocking: call off the main thread. */
     fun loadCategories(hiddenIds: Set<String> = hiddenCategoryIds) {
@@ -285,7 +307,10 @@ fun VodBrowseScreen(
         state.categories.filterNot { it.id in hiddenCategoryIds }
     }
     val selectedCategoryId = state.categories.getOrNull(state.selected)?.id
-    val selectedVisibleIdx = shownCategories.indexOfFirst { it.id == selectedCategoryId }.coerceAtLeast(0)
+    // Rail rows: categories, with each streaming service's categories gathered under a folder row (Netflix, Disney+).
+    val railRows = remember(shownCategories, state.expandedServices) { state.railRows(shownCategories) }
+    // The row focus returns to: the selected category's, or its folder's when that folder is closed.
+    val selectedVisibleIdx = StreamingFolders.rowOf(railRows, selectedCategoryId, shownCategories).coerceAtLeast(0)
 
     Box(modifier.fillMaxSize()) {
         Row(
@@ -312,19 +337,44 @@ fun VodBrowseScreen(
                                     }
                                     .enterAt(memory) { categoryFocusId(selectedVisibleIdx) },
                             ) {
-                                itemsIndexed(shownCategories, key = { _, c -> c.id }, contentType = { _, _ -> "vod-cat" }) { index, category ->
+                                itemsIndexed(
+                                    railRows,
+                                    key = { _, r -> when (r) { is RailRow.Folder -> "folder-${r.service.name}"; is RailRow.Category -> r.category.id } },
+                                    contentType = { _, r -> if (r is RailRow.Folder) "vod-folder" else "vod-cat" },
+                                ) { index, row ->
                                     val id = categoryFocusId(index)
-                                    val isSelected = category.id == selectedCategoryId
-                                    OsFocusable(
-                                        id = id, memory = memory, variant = FocusVariant.ROW,
-                                        modifier = Modifier.fillMaxWidth().onMenuKey { categoryMenu = category to id },
-                                        onSelect = { state.selectCategory(category) },
-                                    ) { _ ->
-                                        Text(
-                                            category.title + if (isPinned(category)) "  ✓" else "", style = Tokens.BodyLarge, maxLines = 1,
-                                            color = if (isSelected) Tokens.AccentPrimary else Tokens.TextPrimary,
-                                            modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp),
-                                        )
+                                    when (row) {
+                                        is RailRow.Folder -> {
+                                            // A folder row: Select opens or closes it. Accent when the selected category is inside a closed folder.
+                                            val holdsSelected = !row.expanded && index == selectedVisibleIdx
+                                            OsFocusable(
+                                                id = id, memory = memory, variant = FocusVariant.ROW,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onSelect = { state.toggleService(row.service) },
+                                            ) { _ ->
+                                                Text(
+                                                    "${if (row.expanded) "▾" else "▸"}  ${row.service.label}  (${row.count})", style = Tokens.BodyLarge, maxLines = 1,
+                                                    color = if (holdsSelected) Tokens.AccentPrimary else Tokens.TextPrimary,
+                                                    modifier = Modifier.padding(horizontal = Spacing.S2, vertical = Spacing.S1 + 4.dp),
+                                                )
+                                            }
+                                        }
+                                        is RailRow.Category -> {
+                                            val category = row.category
+                                            val isSelected = category.id == selectedCategoryId
+                                            OsFocusable(
+                                                id = id, memory = memory, variant = FocusVariant.ROW,
+                                                modifier = Modifier.fillMaxWidth().onMenuKey { categoryMenu = category to id },
+                                                onSelect = { state.selectCategory(category) },
+                                            ) { _ ->
+                                                Text(
+                                                    row.label + if (isPinned(category)) "  ✓" else "", style = Tokens.BodyLarge, maxLines = 1,
+                                                    color = if (isSelected) Tokens.AccentPrimary else Tokens.TextPrimary,
+                                                    // Categories inside a folder are indented under it.
+                                                    modifier = Modifier.padding(start = Spacing.S2 + if (row.service != null) Spacing.S4 else 0.dp, end = Spacing.S2, top = Spacing.S1 + 4.dp, bottom = Spacing.S1 + 4.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
