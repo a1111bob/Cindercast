@@ -137,9 +137,9 @@ class NavStackTest {
         assertEquals(1, NavStack.start().navigate(Route.MOVIES, currentFocusId = "x").resetToTab(Route.HOME).depth)
     }
 
-    @Test fun `only top-level routes are tabs and tabs match the prototype order`() {
+    @Test fun `only top-level routes are tabs and search sits at the top`() {
         assertEquals(
-            listOf("Home", "Live TV", "TV Guide", "Sports", "Movies", "Shows", "Search", "Saved", "Favorites", "Settings"),
+            listOf("Search", "Home", "Live TV", "TV Guide", "Sports", "Movies", "Shows", "Saved", "Favorites", "Settings"),
             Route.TABS.map { it.label },
         )
         assertTrue(!Route.MULTI_VIEW.isTab && Route.MULTI_VIEW !in Route.TABS)
@@ -159,7 +159,7 @@ class NavStackTest {
         assertTrue(KidsRoutes.isAllowed(Route.MULTI_VIEW, isKids = false))
 
         assertEquals(
-            listOf(Route.HOME, Route.MOVIES, Route.SHOWS, Route.SEARCH, Route.FAVORITES, Route.SETTINGS),
+            listOf(Route.SEARCH, Route.HOME, Route.MOVIES, Route.SHOWS, Route.FAVORITES, Route.SETTINGS),
             KidsRoutes.tabs(isKids = true),
         )
         assertEquals(Route.TABS, KidsRoutes.tabs(isKids = false))

@@ -20,8 +20,19 @@ enum class Route(val path: String, val label: String, val isTab: Boolean = false
     SETUP("/setup", "Setup");
 
     companion object {
-        /** Top navigation bar order. */
-        val TABS: List<Route> = entries.filter { it.isTab }
+        /** Navigation rail / top bar order, keeping Search right at the top. */
+        val TABS: List<Route> = listOf(
+            SEARCH,
+            HOME,
+            LIVE_TV,
+            TV_GUIDE,
+            SPORTS,
+            MOVIES,
+            SHOWS,
+            SAVED,
+            FAVORITES,
+            SETTINGS,
+        )
     }
 }
 
