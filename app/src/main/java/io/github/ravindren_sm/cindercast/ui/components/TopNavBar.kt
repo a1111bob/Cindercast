@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,14 +21,20 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import io.github.ravindren_sm.cindercast.data.WeatherSnapshot
 import io.github.ravindren_sm.cindercast.nav.Route
 import io.github.ravindren_sm.cindercast.nav.tabFocusId
+import io.github.ravindren_sm.cindercast.profiles.ProfileInfo
 import io.github.ravindren_sm.cindercast.ui.focus.FocusMemory
 import io.github.ravindren_sm.cindercast.ui.focus.keepHorizontalFocus
+import io.github.ravindren_sm.cindercast.ui.screens.PROFILE_COLORS
 import io.github.ravindren_sm.cindercast.ui.theme.Spacing
 import io.github.ravindren_sm.cindercast.ui.theme.Tokens
 
@@ -44,6 +52,8 @@ fun TopNavBar(
     tabs: List<Route> = Route.TABS,
     weather: WeatherSnapshot? = null,
     showClockWeather: Boolean = true,
+    profile: ProfileInfo? = null,
+    onSwitchProfile: (() -> Unit)? = null,
 ) {
     Row(
         modifier
@@ -58,6 +68,59 @@ fun TopNavBar(
         horizontalArrangement = Arrangement.spacedBy(Spacing.S1),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (profile != null) {
+            val avatarColor = PROFILE_COLORS[profile.colorIndex.mod(PROFILE_COLORS.size)]
+            val initial = profile.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            Column(
+                modifier = Modifier.padding(end = Spacing.S2),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalAlignment = Alignment.Start,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.S1),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(avatarColor),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = initial,
+                            style = Tokens.Body.copy(fontSize = 15.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold),
+                            color = Tokens.TextPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                    Text(
+                        text = profile.name,
+                        style = Tokens.Body,
+                        color = Tokens.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (onSwitchProfile != null) {
+                    OsFocusable(
+                        id = NAV_SWITCH_PROFILE_ID,
+                        memory = memory,
+                        variant = FocusVariant.BUTTON,
+                        onSelect = onSwitchProfile,
+                    ) { focused ->
+                        Text(
+                            text = "Switch profile",
+                            style = Tokens.Body.copy(fontSize = 18.sp, lineHeight = 20.sp),
+                            color = if (focused) Tokens.TextPrimary else Tokens.TextSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = Spacing.S1, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
         tabs.forEach { tab ->
             OsFocusable(
                 id = tabFocusId(tab),

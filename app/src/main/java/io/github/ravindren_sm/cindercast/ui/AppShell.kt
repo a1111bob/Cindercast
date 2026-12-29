@@ -1155,6 +1155,8 @@ fun AppShell(
                     else stack = stack.switchToTab(tab, memory.focusedId)
                 },
                 tabs = KidsRoutes.tabs(isKids),
+                profile = profile,
+                onSwitchProfile = { profileOverlay = ProfileOverlay.Pick(required = false, returnFocusId = memory.focusedId) },
             )
         }
     Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -1324,6 +1326,8 @@ fun AppShell(
                     tabs = KidsRoutes.tabs(isKids),
                     weather = weather,
                     showClockWeather = appearance.clockWeatherPlacement != ClockWeatherPlacement.OFF,
+                    profile = profile,
+                    onSwitchProfile = { profileOverlay = ProfileOverlay.Pick(required = false, returnFocusId = memory.focusedId) },
                 )
             }
             androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxSize()) {
@@ -2402,6 +2406,10 @@ fun AppShell(
                 if (memory.tryFocus(target)) return@LaunchedEffect
                 delay(200)
             }
+        }
+        // Don't yank focus back after a delayed Home refresh if the viewer already moved to another Home item.
+        if (onHome && tilesFresh && memory.focusedId?.startsWith("home-") == true && stack.restoreFocusId != null && memory.focusedId != stack.restoreFocusId) {
+            return@LaunchedEffect
         }
         memory.tryFocusFirst(stack.restoreFocusId, browseFocus,
             if (stack.current.route == Route.SAVED && savedList.isNotEmpty()) io.github.ravindren_sm.cindercast.ui.screens.savedRailFocusId(savedList.indexOfFirst { it.id == savedSelectedId }.coerceAtLeast(0)) else null,
