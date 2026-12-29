@@ -89,6 +89,41 @@ class NavStackTest {
         assertEquals("grid-4", again.frames[1].savedFocusId)
     }
 
+    @Test fun `switchToTab preserves multi-tab history, deduplicates same tab, resets on Home, and caps depth`() {
+        var s = NavStack.start(Route.HOME)
+        s = s.switchToTab(Route.MOVIES, currentFocusId = "home-0")
+        s = s.navigate(Route.MOVIE_DETAIL, currentFocusId = "mv-3")
+        s = s.switchToTab(Route.SEARCH, currentFocusId = "detail-play")
+        s = s.switchToTab(Route.SEARCH, currentFocusId = "search-input") // same tab: no duplicate
+        s = s.switchToTab(Route.SETTINGS, currentFocusId = "search-mv-0")
+
+        assertEquals(listOf(Route.HOME, Route.MOVIES, Route.MOVIE_DETAIL, Route.SEARCH, Route.SETTINGS), s.frames.map { it.route })
+
+        val back1 = s.goBack()!!
+        assertEquals(Route.SEARCH, back1.current.route)
+        assertEquals("search-mv-0", back1.restoreFocusId)
+        val back2 = back1.goBack()!!
+        assertEquals(Route.MOVIE_DETAIL, back2.current.route)
+        assertEquals("detail-play", back2.restoreFocusId)
+        val back3 = back2.goBack()!!
+        assertEquals(Route.MOVIES, back3.current.route)
+        assertEquals("mv-3", back3.restoreFocusId)
+        val back4 = back3.goBack()!!
+        assertEquals(Route.HOME, back4.current.route)
+        assertEquals("home-0", back4.restoreFocusId)
+        assertNull(back4.goBack())
+
+        val homeReset = s.switchToTab(Route.HOME, currentFocusId = "settings-0")
+        assertEquals(1, homeReset.depth)
+        assertEquals(Route.HOME, homeReset.current.route)
+
+        var deep = NavStack.start(Route.HOME)
+        val tabs = listOf(Route.MOVIES, Route.SHOWS, Route.LIVE_TV, Route.SEARCH)
+        repeat(35) { i -> deep = deep.switchToTab(tabs[i % tabs.size], currentFocusId = "f-$i") }
+        assertEquals(NavStack.MAX_DEPTH, deep.depth)
+        assertEquals(Route.HOME, deep.frames.first().route)
+    }
+
     @Test fun `switching tabs resets the stack so back returns home on its own first item`() {
         val deep = NavStack.start()
             .navigate(Route.MOVIES, currentFocusId = "nav-movies")

@@ -62,6 +62,8 @@ data class RouteEntry(
  *   (or, with `replace`, swaps the top screen).
  * - [goBack] pops and returns a stack whose [restoreFocusId] is the focus remembered by the
  *   screen we are returning to. At the root it returns null, so the caller can exit.
+ * - [switchToTab] records the current screen's focus and pushes the new tab (keeping up to [MAX_DEPTH]
+ *   frames so Back walks back through every visited screen). Selecting [Route.HOME] returns to root.
  * - [resetToTab] switches top-level tab: stack becomes [Home, tab], so Back from a tab returns
  *   to Home with that tab's button focused.
  *
@@ -96,6 +98,21 @@ class NavStack private constructor(
         return NavStack(remaining, restoreFocusId = remaining.last().savedFocusId)
     }
 
+    fun switchToTab(tab: Route, currentFocusId: String?, focusTabBar: Boolean = true): NavStack {
+        require(tab.isTab) { "not a top-level tab" }
+        if (tab == current.route) return this
+        val focusId = if (focusTabBar) tabFocusId(tab) else null
+        if (tab == Route.HOME) return NavStack(listOf(RouteEntry(Route.HOME)), restoreFocusId = focusId)
+        val top = current.copy(savedFocusId = currentFocusId ?: current.savedFocusId)
+        val combined = frames.dropLast(1) + top + RouteEntry(tab)
+        val capped = if (combined.size > MAX_DEPTH) {
+            listOf(combined.first()) + combined.takeLast(MAX_DEPTH - 1)
+        } else {
+            combined
+        }
+        return NavStack(capped, restoreFocusId = focusId)
+    }
+
     fun resetToTab(tab: Route): NavStack {
         require(tab.isTab) { "not a top-level tab" }
         if (tab == Route.HOME) return NavStack(listOf(RouteEntry(Route.HOME)), restoreFocusId = tabFocusId(tab))
@@ -107,12 +124,15 @@ class NavStack private constructor(
     }
 
     /**
-     * Opens a tab from a button on another screen (a Home door): like [resetToTab], but focus goes into the tab's page, not to
-     * the tab in the bar, since the viewer chose that page by name and wants to start on it.
+     * Opens a tab from a button on another screen (a Home door): focus goes into the tab's page, not to the tab in the bar,
+     * since the viewer chose that page by name and wants to start on it. Preserves history when called from non-Home screens.
      */
-    fun enterTab(tab: Route): NavStack {
+    fun enterTab(tab: Route, currentFocusId: String? = null): NavStack {
         require(tab.isTab && tab != Route.HOME) { "not a tab with a page to enter" }
-        return NavStack(listOf(RouteEntry(Route.HOME), RouteEntry(tab)), restoreFocusId = null)
+        if (current.route == Route.HOME) {
+            return NavStack(listOf(RouteEntry(Route.HOME), RouteEntry(tab)), restoreFocusId = null)
+        }
+        return switchToTab(tab, currentFocusId, focusTabBar = false)
     }
 
     /**
@@ -128,6 +148,7 @@ class NavStack private constructor(
     }
 
     companion object {
+        const val MAX_DEPTH = 24
         fun start(route: Route = Route.HOME) = NavStack(listOf(RouteEntry(route)))
     }
 }

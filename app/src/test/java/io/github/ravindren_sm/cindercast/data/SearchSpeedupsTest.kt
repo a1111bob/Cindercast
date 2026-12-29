@@ -125,4 +125,74 @@ class SearchSpeedupsTest {
             session.shutdown()
         }
     }
+
+    @Test fun `fallbackTokens extracts distinctive multi-word tokens longest-first`() {
+        assertEquals(emptyList<String>(), SearchCatalog.fallbackTokens("return"))
+        assertEquals(listOf("return"), SearchCatalog.fallbackTokens("return of ki"))
+        assertEquals(listOf("rings", "lord"), SearchCatalog.fallbackTokens("lord of the rings"))
+        assertEquals(listOf("the"), SearchCatalog.fallbackTokens("the of"))
+    }
+
+    @Test fun `multi-word portal search falls back to distinctive token and ranks Lord of the Rings above Rudra`() {
+        val vodCalls = mutableListOf<String>()
+        val items = listOf(
+            """{"id":"1","name":"Rudra And Return of King Makoona","category_id":"2","rating_imdb":"5.2"}""",
+            """{"id":"2","name":"The Lord of the Rings: The Return of the King","category_id":"2","rating_imdb":"9.0"}""",
+            """{"id":"3","name":"Return to Oz","category_id":"2","rating_imdb":"6.7"}""",
+            """{"id":"4","name":"Point of No Return","category_id":"2","rating_imdb":"6.1"}""",
+        )
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl!!
+                return when (url.queryParameter("action")) {
+                    "handshake" -> MockResponse().setResponseCode(200).setBody("""{"js":{"token":"tok"}}""")
+                    "get_profile" -> MockResponse().setResponseCode(200).setBody("""{"js":{"status":0}}""")
+                    "get_ordered_list" -> {
+                        if (url.queryParameter("type") == "vod") {
+                            val needle = (url.queryParameter("search") ?: "").lowercase()
+                            synchronized(vodCalls) { vodCalls += needle }
+                            // Simulate a portal that only matches literal substrings (`LIKE '%search%'`).
+                            val matched = items.filter { needle.isEmpty() || it.lowercase().contains(needle) }
+                            val body = """{"js":{"total_items":${matched.size},"max_page_items":14,"data":[${matched.joinToString(",")}]}}"""
+                            MockResponse().setResponseCode(200).setBody(body)
+                        } else {
+                            MockResponse().setResponseCode(200).setBody("""{"js":{"total_items":0,"max_page_items":14,"data":[]}}""")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(200).setBody("""{"js":{"data":[]}}""")
+                }
+            }
+        }
+        server.start()
+        val portalUrl = server.url("/stalker_portal/c/").toString()
+        val session = PortalSession(newManager = { settings ->
+            SessionManager(
+                StalkerClient(
+                    settings.portalUrl,
+                    settings.mac,
+                    HttpProbe(RequestPacer(minIntervalMillis = 0L), 1_000_000),
+                    StalkerIdentity.HONEST,
+                ),
+            )
+        })
+        val valid = PortalSettings.validate(portalUrl, "00:1A:79:00:00:01") as PortalSettings.Result.Valid
+        session.configure(valid.settings)
+        session.onForeground()
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (session.status !is SessionStatus.Ready && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+        try {
+            val catalog = SearchCatalog(session)
+            val res = catalog.search("return of ki", nowMs = 1_000L) as CatalogResult.Ok
+            val names = res.value.movies.map { it.best.name }
+            assertEquals(listOf("return of ki", "return"), vodCalls)
+            assertTrue("Expected LOTR in results, got $names", names.contains("The Lord of the Rings: The Return of the King"))
+            assertTrue("Expected Rudra in results, got $names", names.contains("Rudra And Return of King Makoona"))
+            assertEquals(2, names.size) // unrelated "Return to Oz" / "Point of No Return" filtered out
+            assertEquals("The Lord of the Rings: The Return of the King", names.first())
+        } finally {
+            session.shutdown()
+        }
+    }
 }

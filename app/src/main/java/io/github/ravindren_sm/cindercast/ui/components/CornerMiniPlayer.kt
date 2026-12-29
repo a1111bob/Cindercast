@@ -166,10 +166,6 @@ fun CornerMiniPlayer(
                 }
                 .onPreviewKeyEvent { e ->
                     when {
-                        e.key == Key.Back && onExitFocus != null -> {
-                            if (e.type == KeyEventType.KeyUp) onExitFocus()
-                            true
-                        }
                         e.key == Key.DirectionLeft && memory.focusedId == MINI_PLAYER_EXPAND_ID && onExitFocus != null -> {
                             if (e.type == KeyEventType.KeyDown) onExitFocus()
                             true
