@@ -55,18 +55,22 @@ object SearchRanking {
         currentYear: Int = java.time.Year.now().value,
     ): List<VodItem> {
         val q = normalize(query)
+        val qNoArticles = stripArticles(q)
         val subtitleRegex = if (q.isNotEmpty()) Regex("[:\\-–|]\\s*" + Regex.escape(q) + "\\b") else null
         val scores = if (personal == null || personal.isEmpty) null else items.associateWith { personal.score(it) }
         fun yearOf(item: VodItem): Int? = item.year?.trim()?.take(4)?.toIntOrNull()
         fun relevanceScore(item: VodItem): Double {
             val name = normalize(item.name)
             val bare = name.replace(TRAILING_TAG_REGEX, "").trim()
+            val nameNoArticles = if (qNoArticles.isNotEmpty()) stripArticles(name) else ""
             val titleScore = when {
                 name == q || bare == q -> 100.0
                 name.startsWith(q) -> 85.0
                 subtitleRegex != null && subtitleRegex.containsMatchIn(name) -> 80.0
                 q.isNotEmpty() && startsAWord(name, q) -> 55.0
+                qNoArticles.isNotEmpty() && startsAWord(nameNoArticles, qNoArticles) -> 55.0
                 q.isNotEmpty() && q in name -> 40.0
+                qNoArticles.isNotEmpty() && qNoArticles in nameNoArticles -> 40.0
                 else -> 10.0
             }
             val year = yearOf(item)
@@ -123,6 +127,12 @@ object SearchRanking {
     /** True when [word] begins a word of [text] (both already normalized). */
     private fun startsAWord(text: String, word: String): Boolean =
         Regex("(^|[^\\p{L}\\p{N}])" + Regex.escape(word)).containsMatchIn(text)
+
+    private val ARTICLES = setOf("the", "a", "an")
+
+    /** Removes common English articles from normalized text so "return of ki" matches "return of the king". */
+    private fun stripArticles(normalized: String): String =
+        normalized.split(' ').filter { it.isNotEmpty() && it !in ARTICLES }.joinToString(" ")
 
     /** Where the query was found when it is not in the name ("Cast", "Director", "Description"), or null when the name shows it. */
     fun matchReason(item: VodItem, query: String): String? {
@@ -320,12 +330,12 @@ class SearchCatalog(
         var truncated = false                             // the portal had more pages than were read
 
         /** Reads up to [pages] pages for [category] into [titles]: null if not connected, false if the first request failed. */
-        fun read(category: String, pages: Int, stopWhen: () -> Boolean = { false }, onPage: (VodItem) -> Unit = {}): Boolean? {
+        fun read(category: String, pages: Int, searchText: String = q, stopWhen: () -> Boolean = { false }, onPage: (VodItem) -> Unit = {}): Boolean? {
             var fetched = 0
             val known = titles.mapTo(HashSet()) { it.id }
             for (page in 1..pages) {
                 var parsed: io.github.ravindren_sm.cindercast.provider.VodPage? = null
-                val result = session.withSession { m -> m.call { c -> val (r, p) = c.vodSearch(q, page, category); parsed = p; r } } ?: return null
+                val result = session.withSession { m -> m.call { c -> val (r, p) = c.vodSearch(searchText, page, category); parsed = p; r } } ?: return null
                 val p = parsed
                 if (!result.ok || p == null) return page > 1                // keep what was read after page 1
                 p.items.forEach { item ->
@@ -340,6 +350,31 @@ class SearchCatalog(
             return true
         }
 
+        /**
+         * Many Stalker portals evaluate `search` as a literal SQL substring (`LIKE '%a b c%'`), so a multi-word query like
+         * "return of ki" misses "Return of the King". When a literal search returns too few matching titles, query up to two
+         * distinctive tokens instead and let [SearchRanking.explains] enforce that every original word appears.
+         */
+        fun runMultiWordFallbackIfNeeded() {
+            val tokens = fallbackTokens(q)
+            if (tokens.isEmpty()) return
+            val explainedIds = titles.filter { SearchRanking.explains(it, q) }.mapTo(HashSet()) { it.id }
+            if (explainedIds.size >= MULTI_WORD_FALLBACK_THRESHOLD) return
+            for (token in tokens) {
+                if (explainedIds.size >= MULTI_WORD_FALLBACK_THRESHOLD) break
+                val res = read(
+                    "*",
+                    MULTI_WORD_FALLBACK_PAGES,
+                    searchText = token,
+                    stopWhen = { explainedIds.size >= EARLY_STOP_MATCHES },
+                ) { item ->
+                    if (SearchRanking.explains(item, q)) explainedIds.add(item.id)
+                }
+                if (res == null) break
+                SearchHooks.event("vod path=multi-word-fallback tokenLen=${token.length} explained=${explainedIds.size}")
+            }
+        }
+
         if (filters.scope != SearchScope.LIVE) {
             val localRaw = localVodLookup?.invoke(q, filters, plan, policy)
             val useLocal = localRaw != null && (localRaw.isNotEmpty() || trustEmptyLocal)
@@ -352,6 +387,7 @@ class SearchCatalog(
                     titles += prefetched
                 } else {
                     when (read("*", maxPages)) { null -> return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED); false -> return CatalogResult.Failed(NO_RESULTS); true -> Unit }
+                    runMultiWordFallbackIfNeeded()
                     globalOut?.addAll(titles)
                     onGlobalFetched()
                 }
@@ -367,6 +403,7 @@ class SearchCatalog(
                             matchedCount++
                         }
                     }) { null -> return CatalogResult.Failed(LiveCatalog.NOT_CONNECTED); false -> return CatalogResult.Failed(NO_RESULTS); true -> Unit }
+                    runMultiWordFallbackIfNeeded()
                     globalOut?.addAll(titles)
                     onGlobalFetched()
                 }
@@ -509,9 +546,33 @@ class SearchCatalog(
         /** Pages of the global answer read when a language or category filter is on (the portal sends about 14 per page). */
         const val GLOBAL_PAGES = 3
         private const val EARLY_STOP_MATCHES = 12
+        private const val MULTI_WORD_FALLBACK_THRESHOLD = 5
+        private const val MULTI_WORD_FALLBACK_PAGES = 5
         private const val CHANNELS_RETRY_NANOS = 5 * 60 * 1_000_000_000L
         private const val PER_CATEGORY_CAP = 4
         private const val MAX_CACHE_ENTRIES = 20
         private const val CACHE_TTL_MS = 5 * 60_000L
+        private val PORTAL_STOPWORDS = setOf(
+            "the", "of", "and", "in", "a", "an", "to", "for", "on", "at", "by", "with",
+            "from", "as", "is", "it", "or", "vs", "de", "la", "el",
+        )
+
+        /**
+         * Returns up to two distinctive search tokens (longest first, tie-broken by original order) for multi-word portal
+         * fallback queries when a portal treats `search` as a literal substring.
+         */
+        internal fun fallbackTokens(query: String): List<String> {
+            val words = SearchRanking.normalize(query).split(' ').filter { it.isNotEmpty() }
+            if (words.size < 2) return emptyList()
+            val distinctive = words.filter { it.length >= 3 && it !in PORTAL_STOPWORDS }.distinct()
+            return if (distinctive.isNotEmpty()) {
+                distinctive.withIndex()
+                    .sortedWith(compareByDescending<IndexedValue<String>> { it.value.length }.thenBy { it.index })
+                    .map { it.value }
+                    .take(2)
+            } else {
+                words.filter { it.length >= 3 }.maxByOrNull { it.length }?.let { listOf(it) }.orEmpty()
+            }
+        }
     }
 }

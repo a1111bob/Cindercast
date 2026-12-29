@@ -138,9 +138,6 @@ fun SettingsScreen(model: SettingsModel, memory: FocusMemory, modifier: Modifier
     var confirmingId: String? by remember { mutableStateOf(null) }
     var inDetailPane by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = inDetailPane && !ratingPicker && appearancePicker == null && !diagnosticsOpen && confirming == null) {
-        memory.tryFocus(settingRailFocusId(selectedSection))
-    }
     val indexValue = when {
         model.index.complete && model.index.enabled -> "Ready (%,d titles)".format(model.index.titles)
         model.index.enabled -> "Building ${model.index.percent}%% (%,d titles)".format(model.index.titles)

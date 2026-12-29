@@ -1311,8 +1311,8 @@ fun AppShell(
                     memory = memory,
                     onSelectTab = { tab ->
                         // A Kids profile needs the PIN to reach Settings (where profiles and the PIN live).
-                        if (tab == Route.SETTINGS && isKids) withPin("Enter the PIN to open Settings") { stack = stack.resetToTab(tab) }
-                        else stack = stack.resetToTab(tab)
+                        if (tab == Route.SETTINGS && isKids) withPin("Enter the PIN to open Settings") { stack = stack.switchToTab(tab, memory.focusedId) }
+                        else stack = stack.switchToTab(tab, memory.focusedId)
                     },
                     tabs = KidsRoutes.tabs(isKids),
                     weather = weather,
@@ -2090,7 +2090,7 @@ fun AppShell(
             weather = weather,
             memory = memory,
             onSelectTab = { tab ->
-                val next = if (tab == Route.HOME) NavStack.start(Route.HOME) else stack.enterTab(tab)
+                val next = stack.switchToTab(tab, memory.focusedId, focusTabBar = false)
                 if (tab == Route.SETTINGS && isKids) withPin("Enter the PIN to open Settings") { stack = next }
                 else stack = next
             },
@@ -2170,6 +2170,7 @@ fun AppShell(
                 searchPrefs = searchPrefs,
                 liveGroupPrefs = liveGroupPrefs,
                 autoPlayNext = autoPlayNext,
+                titleIndexEnabled = indexer.enabled,
                 profileId = profileId,
                 companionPort = companionPort,
                 onCompanionServerChange = onCompanionServerChange,
@@ -2206,6 +2207,10 @@ fun AppShell(
                     restored.tmdbKey?.let { k ->
                         tagKey = k
                         tagTick++
+                    }
+                    if (restored.titleIndexEnabled == true) {
+                        indexer.enable()
+                        searchState.index = indexer.status
                     }
                     statsTick++
                     withContext(Dispatchers.IO) { favorites.reload() }
@@ -2607,6 +2612,7 @@ private data class RestoredBackupState(
     val pinIsSet: Boolean,
     val portalSettings: PortalSettings?,
     val tmdbKey: String?,
+    val titleIndexEnabled: Boolean? = null,
 )
 
 @Composable
@@ -2623,6 +2629,7 @@ private fun AppShellBackupOverlay(
     searchPrefs: android.content.SharedPreferences,
     liveGroupPrefs: android.content.SharedPreferences,
     autoPlayNext: Boolean,
+    titleIndexEnabled: Boolean = false,
     profileId: Long,
     companionPort: Int = CompanionServer.DEFAULT_PORT,
     onCompanionServerChange: ((CompanionServer?) -> Unit)? = null,
@@ -2656,6 +2663,7 @@ private fun AppShellBackupOverlay(
                         put("flag:${p.id}:apply_defaults", policyStore.flag(p.id, "apply_defaults", false).toString())
                     }
                     put("pref:autoplay_next", autoPlayNext.toString())
+                    put("pref:title_index_enabled", titleIndexEnabled.toString())
                     searchPrefs.getString("default_filters", null)?.let { put("pref:default_filters", it) }
                     liveGroupPrefs.getString("live_group", null)?.let { put("pref:live_group", it) }
                 }
@@ -2703,6 +2711,7 @@ private fun AppShellBackupOverlay(
                     list.forEach { savedStore.save(newId, it) }
                 }
                 val restoredTracks = linkedMapOf<String, io.github.ravindren_sm.cindercast.data.TrackPreference>()
+                var restoredTitleIndexEnabled: Boolean? = null
                 payload.playerPrefs.forEach { (k, v) ->
                     when {
                         k.startsWith("tp:") -> {
@@ -2718,6 +2727,7 @@ private fun AppShellBackupOverlay(
                             }
                         }
                         k == "pref:autoplay_next" -> searchPrefs.edit().putBoolean("autoplay_next", v.toBoolean()).apply()
+                        k == "pref:title_index_enabled" -> restoredTitleIndexEnabled = v.toBoolean()
                         k == "pref:default_filters" -> searchPrefs.edit().putString("default_filters", v).apply()
                         k == "pref:live_group" -> liveGroupPrefs.edit().putString("live_group", v).apply()
                     }
@@ -2750,6 +2760,7 @@ private fun AppShellBackupOverlay(
                     pinIsSet = targetPinSet,
                     portalSettings = payload.portalSettings,
                     tmdbKey = payload.tmdbKey,
+                    titleIndexEnabled = restoredTitleIndexEnabled,
                 )
                 withContext(Dispatchers.Main) {
                     onApplied(restoredState)

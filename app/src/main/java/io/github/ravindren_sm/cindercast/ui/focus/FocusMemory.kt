@@ -48,7 +48,7 @@ class FocusMemory(private val nanoTime: () -> Long = System::nanoTime) {
      * field's focus, which ends the edit before the same Back press reaches the app; screens use this
      * to ignore that Back instead of leaving the screen.
      */
-    fun justFinishedEditing(windowMillis: Long = 600): Boolean {
+    fun justFinishedEditing(windowMillis: Long = 250): Boolean {
         val ended = editEndedAtNanos ?: return false
         return nanoTime() - ended < windowMillis * 1_000_000
     }
